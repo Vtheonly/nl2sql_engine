@@ -19,7 +19,7 @@ from nl2sql.datasets.prepare import format_schema_for_parser
 from nl2sql.db.introspect import SchemaBundle, apply_column_meanings, compute_ddl_hash, introspect_database
 from nl2sql.db.value_index import ValueIndex
 from nl2sql.evaluation.evaluator import execute_sqlite_readonly
-from nl2sql.models.graphix_parser import GraphixCodeT5Parser
+from nl2sql.models.structured_parser import StructuredParser
 from nl2sql.models.schema_linker import ModernBertSchemaLinker
 from nl2sql.models.verifier import ModernBertVerifier
 from nl2sql.retrieval.schema_retriever import DenseTableEncoder, HybridSchemaRetriever
@@ -96,8 +96,9 @@ class NL2SQLEngine:
             if (art / "linker").exists()
             else None
         )
-        parser_path = art / "parser" if (art / "parser").exists() else cfg.models.parser_model_id
-        self.parser = GraphixCodeT5Parser.from_pretrained_dir(parser_path, map_location=self.device).to(self.device)
+        parser_path = art / "parser"
+        self.parser = (StructuredParser.from_pretrained_dir(parser_path, map_location=self.device)
+                       if parser_path.is_dir() else StructuredParser())
         self.verifier: Optional[ModernBertVerifier] = (
             ModernBertVerifier.from_pretrained_dir(art / "verifier", map_location=self.device).to(self.device)
             if (art / "verifier").exists()
@@ -129,7 +130,7 @@ class NL2SQLEngine:
         return {
             "retriever": True,
             "linker": self.linker is not None,
-            "parser": True,
+            "parser": bool(self.parser.entries),
             "verifier": self.verifier is not None,
         }
 
@@ -308,7 +309,7 @@ class NL2SQLEngine:
             )
         # RBAC must gate grounded literals too: un-filtered value_matches would leak
         # forbidden columns and their cell values (salaries.bonus = '50000') into the
-        # parser prompt and the XGrammar literal grounding despite the table filter.
+        # verifier context and the grounded literals despite the table filter.
         value_matches = (
             ret.value_matches
             if allowed_set is None
@@ -360,13 +361,11 @@ class NL2SQLEngine:
                 latency_ms=round((time.perf_counter() - t0) * 1000.0, 2), cache_hit=True, rows=out_rows,
             )
 
-        # Layer 4: Graphix-CodeT5+-220M + XGrammar Candidate Generation
+        # Layer 4: Classify query plans and bind schema/value slots
         raw_cands = self.parser.generate_candidates(
             schema_txt, bundle, linked_tables, value_matches,
             num_candidates=self.cfg.models.num_return_candidates,
-            max_source_len=self.cfg.models.parser_max_source_length,
-            max_target_len=self.cfg.models.parser_max_target_length,
-            use_xgrammar=self.cfg.models.use_xgrammar,
+            question=norm_q, evidence=evidence,
         )
 
         # Layer 5 & 7: Compile, Repair Joins, Check Fan-Out & Security Policies + Layer 6 Dry-Run

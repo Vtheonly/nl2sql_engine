@@ -27,18 +27,15 @@ class DataConfig(BaseModel):
 class ModelConfig(BaseModel):
     embedder_model_id: str = "BAAI/bge-small-en-v1.5"
     linker_model_id: str = "answerdotai/ModernBERT-base"
-    parser_model_id: str = "Salesforce/codet5p-220m"
+    parser_max_plans: int = Field(default=256, ge=1, le=512)
     verifier_model_id: str = "answerdotai/ModernBERT-base"
     linker_max_length: int = 4096
-    parser_max_source_length: int = 1024
-    parser_max_target_length: int = 192
     verifier_max_length: int = 1024
     linker_recall_pos_weight: float = 3.0
     linker_threshold: float = 0.30
     linker_min_tables: int = 2
     linker_max_tables: int = 8
     num_return_candidates: int = 4
-    use_xgrammar: bool = True
     abstention_threshold: float = 0.45
     abstention_margin: float = 0.05
 

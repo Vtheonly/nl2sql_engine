@@ -19,7 +19,7 @@ from nl2sql.evaluation.evaluator import (
     execute_sqlite_readonly,
     results_equivalent,
 )
-from nl2sql.models.graphix_parser import GraphixCodeT5Parser
+from nl2sql.models.structured_parser import StructuredParser
 from nl2sql.pipeline import NL2SQLPipeline
 from nl2sql.training.checkpoint import CheckpointManager
 from nl2sql.training.trainer import NL2SQLTrainer
@@ -62,10 +62,10 @@ def training_setup(tmp_path: Path, shop_db: Path):
 
 
 def test_trainer_parser_stage_and_resume(
-    tmp_path: Path, tiny_t5_dir: Path, tiny_modernbert_dir: Path, training_setup
+    tmp_path: Path, tiny_modernbert_dir: Path, training_setup
 ) -> None:
     records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=2, stage="parser")
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=2, stage="parser")
     trainer = NL2SQLTrainer(cfg)
     res = trainer.train_parser(records, records, caches)
 
@@ -79,11 +79,12 @@ def test_trainer_parser_stage_and_resume(
     assert (artifact_dir / "config.json").exists()
 
     # Best artifact is reloadable as a full parser
-    reloaded = GraphixCodeT5Parser.from_pretrained_dir(artifact_dir, map_location="cpu")
-    assert reloaded.rel_bias_emb.weight.shape == (5, 4)
+    reloaded = StructuredParser.from_pretrained_dir(artifact_dir, map_location="cpu")
+    assert reloaded.classifier.out_features == len(reloaded.entries) + 1
+    assert len(reloaded.entries) >= 2
 
     # Interrupted-training resume: a new trainer with more epochs continues from the checkpoint
-    cfg2 = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=3, stage="parser")
+    cfg2 = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=3, stage="parser")
     trainer2 = NL2SQLTrainer(cfg2)
     res2 = trainer2.train_parser(records, records, caches)
     assert len(res2["history"]) == 3  # 2 prior epochs restored + 1 new
@@ -96,30 +97,30 @@ def test_trainer_parser_stage_and_resume(
 
 
 def test_trainer_embedder_stage(
-    tmp_path: Path, tiny_t5_dir: Path, tiny_modernbert_dir: Path, training_setup
+    tmp_path: Path, tiny_modernbert_dir: Path, training_setup
 ) -> None:
     records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=1, stage="embedder")
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="embedder")
     res = NL2SQLTrainer(cfg).train_embedder(records, records, caches)
     assert len(res["history"]) == 1 and res["history"][0]["train_loss"] > 0
     assert (Path(cfg.training.output_dir) / "artifacts" / "embedder").exists()
 
 
 def test_trainer_linker_stage(
-    tmp_path: Path, tiny_t5_dir: Path, tiny_modernbert_dir: Path, training_setup
+    tmp_path: Path, tiny_modernbert_dir: Path, training_setup
 ) -> None:
     records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=1, stage="linker")
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="linker")
     res = NL2SQLTrainer(cfg).train_linker(records, records, caches)
     assert len(res["history"]) == 1 and res["history"][0]["train_loss"] > 0
     assert (Path(cfg.training.output_dir) / "artifacts" / "linker" / "linker_weights.pt").exists()
 
 
 def test_trainer_all_stages_including_verifier(
-    tmp_path: Path, tiny_t5_dir: Path, tiny_modernbert_dir: Path, training_setup
+    tmp_path: Path, tiny_modernbert_dir: Path, training_setup
 ) -> None:
     records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=1, stage="all")
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="all")
     pipeline = NL2SQLPipeline(cfg)
     pipeline.train_records, pipeline.val_records, pipeline.caches = records, records, caches
     results = pipeline.train(stage="all")
@@ -135,10 +136,10 @@ def test_trainer_all_stages_including_verifier(
 
 
 def test_trainer_verifier_requires_parser_artifacts(
-    tmp_path: Path, tiny_t5_dir: Path, tiny_modernbert_dir: Path, training_setup
+    tmp_path: Path, tiny_modernbert_dir: Path, training_setup
 ) -> None:
     records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=1, stage="verifier")
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="verifier")
     with pytest.raises(FileNotFoundError, match="parser"):
         NL2SQLTrainer(cfg).train_verifier(records, records, caches)
 
@@ -231,7 +232,7 @@ def test_checkpoint_manager_atomic_prune_and_best(tmp_path: Path) -> None:
 
 
 def test_pipeline_end_to_end(
-    tmp_path: Path, tiny_t5_dir: Path, tiny_modernbert_dir: Path, monkeypatch
+    tmp_path: Path, tiny_modernbert_dir: Path, monkeypatch
 ) -> None:
     # -- synthetic acquisition result standing in for the downloaded BIRD corpus --
     data_dir = tmp_path / "data"
@@ -267,7 +268,7 @@ def test_pipeline_end_to_end(
 
     monkeypatch.setattr("nl2sql.pipeline.acquire_all_datasets", fake_acquire)
 
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=1, stage="parser")
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="parser")
     pipeline = NL2SQLPipeline(cfg)
 
     summary = pipeline.prepare_data()
@@ -289,7 +290,7 @@ def test_pipeline_end_to_end(
                 return [s]
         return ["SELECT 1"]
 
-    monkeypatch.setattr(GraphixCodeT5Parser, "generate_candidates", fake_generate)
+    monkeypatch.setattr(StructuredParser, "generate_candidates", fake_generate)
 
     metrics_val = pipeline.evaluate(split="val", use_oracle_evidence=False)
     assert metrics_val.total_examples == len(pipeline.val_records)

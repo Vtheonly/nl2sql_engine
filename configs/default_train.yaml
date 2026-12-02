@@ -17,16 +17,13 @@ data:
 models:
   embedder_model_id: BAAI/bge-small-en-v1.5
   linker_model_id: answerdotai/ModernBERT-base
-  parser_model_id: Salesforce/codet5p-220m
+  parser_max_plans: 256
   verifier_model_id: answerdotai/ModernBERT-base
   linker_max_length: 4096
-  parser_max_source_length: 1024
-  parser_max_target_length: 192
   verifier_max_length: 1024
   linker_recall_pos_weight: 3.0
   linker_threshold: 0.30
   num_return_candidates: 4
-  use_xgrammar: true
   abstention_threshold: 0.45
   abstention_margin: 0.05
 

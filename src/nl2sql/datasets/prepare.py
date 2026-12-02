@@ -412,7 +412,7 @@ class LinkerDataset(Dataset):
 
 
 class ParserDataset(Dataset):
-    """Dataset for Graphix-CodeT5+-220M outputting normalized canonical SQL."""
+    """Prepared examples with schema context and canonical SQL labels."""
 
     def __init__(
         self,

@@ -80,9 +80,9 @@ def test_wsd_scheduler_warmup_stable_decay_never_zero():
     assert all(lr > 0.0 for lr in lrs[1:])
 
 
-def test_wsd_default_used_by_trainer_and_cosine_still_selectable(tmp_path, tiny_t5_dir, tiny_modernbert_dir, training_setup):
+def test_wsd_default_used_by_trainer_and_cosine_still_selectable(tmp_path, tiny_modernbert_dir, training_setup):
     records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=1, stage="parser")
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="parser")
     assert cfg.training.lr_schedule == "wsd"
     trainer = NL2SQLTrainer(cfg)
     res = trainer.train_parser(records, records, caches)
@@ -90,7 +90,7 @@ def test_wsd_default_used_by_trainer_and_cosine_still_selectable(tmp_path, tiny_
     # extensions keep learning.
     assert res["history"][0]["lr"] > 0
 
-    cfg2 = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=1, stage="parser")
+    cfg2 = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="parser")
     cfg2.training.output_dir = tmp_path / "run_cosine"
     cfg2.training.lr_schedule = "cosine"
     trainer2 = NL2SQLTrainer(cfg2)
@@ -123,7 +123,7 @@ def _counting_loader(seed: int | None, shuffle: bool) -> torch.utils.data.DataLo
     )
 
 
-def test_per_epoch_seeded_shuffle_is_deterministic(tmp_path, tiny_t5_dir, tiny_modernbert_dir):
+def test_per_epoch_seeded_shuffle_is_deterministic(tmp_path, tiny_modernbert_dir):
     seen_orders: list[list[int]] = []
 
     def step(m, batch, dev):
@@ -134,7 +134,7 @@ def test_per_epoch_seeded_shuffle_is_deterministic(tmp_path, tiny_t5_dir, tiny_m
     # per-epoch batch order for the same seed.
     for run in range(2):
         seen_orders.append([])
-        cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=1, stage="parser")
+        cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="parser")
         cfg.training.output_dir = tmp_path / f"run_seed_{run}"
         trainer = NL2SQLTrainer(cfg)
         loader = _counting_loader(seed=1, shuffle=True)
@@ -143,7 +143,7 @@ def test_per_epoch_seeded_shuffle_is_deterministic(tmp_path, tiny_t5_dir, tiny_m
 
     # A different run seed shuffles differently (the seeding is actually live).
     seen_orders.append([])
-    cfg_b = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=1, stage="parser")
+    cfg_b = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="parser")
     cfg_b.seed = cfg_b.seed + 1
     cfg_b.training.output_dir = tmp_path / "run_seed_alt"
     loader_b = _counting_loader(seed=1, shuffle=True)
@@ -151,8 +151,8 @@ def test_per_epoch_seeded_shuffle_is_deterministic(tmp_path, tiny_t5_dir, tiny_m
     assert seen_orders[2] != seen_orders[0]
 
 
-def test_mid_epoch_resume_processes_remaining_batches(tmp_path, tiny_t5_dir, tiny_modernbert_dir):
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=1, stage="parser")
+def test_mid_epoch_resume_processes_remaining_batches(tmp_path, tiny_modernbert_dir):
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="parser")
     cfg.training.num_workers = 0
     trainer = NL2SQLTrainer(cfg)
 
@@ -208,23 +208,24 @@ def test_checkpoint_meta_records_batch_idx_and_stage_guard(tmp_path: Path):
 # Batched verifier mining
 # --------------------------------------------------------------------------
 
-def test_mining_batch_size_splits_into_chunks_without_changing_output(tmp_path, tiny_t5_dir, tiny_modernbert_dir, monkeypatch, training_setup):
+def test_mining_batch_size_splits_into_chunks_without_changing_output(tmp_path, tiny_modernbert_dir, monkeypatch, training_setup):
     records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=1, stage="verifier")
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="verifier")
     cfg.training.num_workers = 0
 
     parser_art = tmp_path / "art" / "parser"
-    from nl2sql.models.graphix_parser import GraphixCodeT5Parser
-    GraphixCodeT5Parser.from_pretrained_dir(tiny_t5_dir).save_pretrained(parser_art)
+    from nl2sql.models.structured_parser import StructuredParser
+    trained = NL2SQLTrainer(cfg).train_parser(records, [], caches)
+    StructuredParser.from_pretrained_dir(trained["artifact_dir"]).save_pretrained(parser_art)
 
     chunks: list[int] = []
-    real_generate = GraphixCodeT5Parser.generate_candidates
+    real_generate = StructuredParser.generate_candidates
 
     def spy_generate(self, source_text, bundle, tables, value_matches, **kw):
         chunks.append(len(source_text))
         return real_generate(self, source_text, bundle, tables, value_matches, **kw)
 
-    monkeypatch.setattr(GraphixCodeT5Parser, "generate_candidates", spy_generate)
+    monkeypatch.setattr(StructuredParser, "generate_candidates", spy_generate)
 
     trainer = NL2SQLTrainer(cfg)
     chunks.clear()
@@ -263,7 +264,7 @@ def test_explain_dry_run_rolls_back_and_validates(tmp_path, engine_config, shop_
 
 def test_engine_explain_dry_run_used_for_non_sqlite_candidates(tmp_path, engine_config, shop_db, shop_bundle, monkeypatch):
     from nl2sql.engine import NL2SQLEngine
-    from nl2sql.models.graphix_parser import GraphixCodeT5Parser
+    from nl2sql.models.structured_parser import StructuredParser
 
     engine = NL2SQLEngine(engine_config, artifacts_dir=Path(engine_config.training.output_dir) / "artifacts", device="cpu")
     v_idx = ValueIndex(tmp_path / "vi_e.sqlite")
@@ -275,7 +276,7 @@ def test_engine_explain_dry_run_used_for_non_sqlite_candidates(tmp_path, engine_
     engine._explain_engines["shop"] = create_engine(f"sqlite:///{shop_db.resolve()}")
 
     monkeypatch.setattr(
-        GraphixCodeT5Parser, "generate_candidates",
+        StructuredParser, "generate_candidates",
         lambda self, source_text, bundle, tables, value_matches, **kw: ["SELECT name FROM customers"],
     )
     resp = engine.answer(db_id="shop", question="list the people")

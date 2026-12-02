@@ -37,14 +37,7 @@ from nl2sql.db.introspect import JoinEdge, SchemaBundle, TableInfo, ColumnInfo, 
 from nl2sql.db.value_index import ValueIndex
 from nl2sql.engine import NL2SQLEngine, create_app
 from nl2sql.evaluation.evaluator import execute_sqlite_readonly, results_equivalent, NL2SQLEvaluator
-from nl2sql.models.graphix_parser import (
-    REL_FK_EDGE,
-    REL_SAME_TABLE,
-    REL_VALUE_MATCH,
-    GraphixCodeT5Parser,
-    Seq2SeqXGrammarLogitsProcessor,
-    build_sqlite_schema_ebnf,
-)
+from nl2sql.models.structured_parser import StructuredParser
 from nl2sql.retrieval.schema_retriever import HybridSchemaRetriever
 
 from conftest import SHOP_DDL, WAREHOUSE_DDL, create_sqlite, make_engine_config
@@ -84,36 +77,6 @@ def training_setup(tmp_path: Path, shop_db: Path):
 # Bug 1: relation matrix drops multi-token table names / q_end heuristic
 # --------------------------------------------------------------------------
 
-class _SplittingTokenizer:
-    """Tokenizer stub that splits identifiers like a BPE tokenizer would."""
-
-    VOCAB = {
-        "<pad>": 0, "<unk>": 1, "</s>": 2, "Question": 3, ":": 4, "[TBL]": 5,
-        "[COL]": 6, "[SCHEMA]": 7, "schema": 8, "Schema": 9, "order": 10, "_": 11,
-        "items": 12, "customers": 13, "id": 14, "INTEGER": 15, "TEXT": 16,
-        "name": 17, "how": 18, "many": 19, "the": 20, "for": 21, "Alice": 22,
-        "which": 23, "shows": 24, "details": 25, "total": 26, "qty": 27, "REAL": 28,
-    }
-
-    def convert_ids_to_tokens(self, ids):
-        rev = {v: k for k, v in self.VOCAB.items()}
-        return [rev.get(i, "<unk>") for i in ids]
-
-    def tokenize(self, text: str) -> list[int]:
-        import re
-
-        out: list[int] = []
-        for word in text.replace("\n", " ").split():
-            if word in self.VOCAB:
-                out.append(self.VOCAB[word])
-                continue
-            # Split every other whitespace word into identifier pieces and
-            # punctuation so "order_items" -> order/_/items, "customers:" -> customers/:.
-            for piece in re.findall(r"[A-Za-z]+|_|\d|.", word):
-                out.append(self.VOCAB.get(piece, 1))
-        return out
-
-
 def _splitting_tables() -> list[TableInfo]:
     return [
         TableInfo(name="order_items", columns=[
@@ -135,45 +98,6 @@ def _splitting_bundle() -> SchemaBundle:
     )
 
 
-def test_relation_matrix_keeps_multi_token_tables():
-    tok = _SplittingTokenizer()
-    src = ("Question: how many the order items for Alice\n[SCHEMA] Schema:\n"
-           "[TBL] order_items: [COL] order_id INTEGER [COL] total qty REAL\n"
-           "[TBL] customers: [COL] id INTEGER [COL] name TEXT")
-    ids = torch.tensor([tok.tokenize(src)])
-    rel = GraphixCodeT5Parser.build_relation_matrix(ids, tok, [_splitting_bundle()], [_splitting_tables()], [[]])
-    assert int((rel == REL_SAME_TABLE).sum()) > 0, "multi-token table lost SAME_TABLE edges"
-    assert int((rel == REL_FK_EDGE).sum()) > 0, "multi-token table lost FK edges"
-
-
-def test_relation_matrix_schema_anchor_survives_schema_word_in_question():
-    tok = _SplittingTokenizer()
-    src = ("Question: which schema shows the schema details for customers\n[SCHEMA] Schema:\n"
-           "[TBL] customers: [COL] id INTEGER [COL] name TEXT")
-    ids = torch.tensor([tok.tokenize(src)])
-    rel = GraphixCodeT5Parser.build_relation_matrix(ids, tok, [_splitting_bundle()], [_splitting_tables()], [[]])
-    # The word "schema" inside the question must not truncate the question span:
-    # tokens of the schema section still carry same-table edges.
-    assert int((rel == REL_SAME_TABLE).sum()) > 0
-
-
-def test_relation_matrix_value_match_is_grounded_to_matched_table():
-    tok = _SplittingTokenizer()
-    src = ("Question: how many the order items for Alice\n[SCHEMA] Schema:\n"
-           "[TBL] order_items: [COL] order_id INTEGER [COL] total qty REAL\n"
-           "[TBL] customers: [COL] id INTEGER [COL] name TEXT")
-    ids = tok.tokenize(src)
-    from nl2sql.db.value_index import ValueMatch
-    vals = [ValueMatch(table_name="customers", column_name="name", value="Alice", matched_phrase="Alice", score=1.0)]
-    rel = GraphixCodeT5Parser.build_relation_matrix(torch.tensor([ids]), tok, [_splitting_bundle()], [_splitting_tables()], [vals])
-    vm = (rel[0] == REL_VALUE_MATCH).nonzero().tolist()
-    assert vm, "value match dropped"
-    # No value-match edge may point into the order_items section of the schema.
-    oi_tokens = set(range(ids.index(5) + 1, ids.index(13) + 2))  # tokens between [TBL] and customers
-    for _, j in vm:
-        assert j not in oi_tokens, "value match flooded an unrelated table"
-
-
 def test_format_schema_for_parser_emits_schema_marker():
     txt = format_schema_for_parser(_splitting_bundle(), _splitting_tables(), [], "q")
     assert "[SCHEMA] Schema:" in txt
@@ -181,123 +105,6 @@ def test_format_schema_for_parser_emits_schema_marker():
 
 # --------------------------------------------------------------------------
 # Bug 2: stale bitmasks + EBNF grounding
-# --------------------------------------------------------------------------
-
-class _StubMatcher:
-    def __init__(self, terminated: bool = False) -> None:
-        self._terminated = terminated
-        self.accepted = 0
-
-    def is_terminated(self) -> bool:
-        return self._terminated
-
-    def accept_token(self, tid: int) -> bool:
-        self.accepted += 1
-        return True
-
-    def fill_next_token_bitmask(self, bitmask, row: int) -> None:
-        bitmask[row].zero_()
-
-
-class _StubXgr:
-    """Minimal xgrammar stand-in driving the logits-processor state machine."""
-
-    def allocate_token_bitmask(self, batch_size: int, vocab_size: int) -> torch.Tensor:
-        return torch.full((batch_size, (vocab_size + 31) // 32), -1, dtype=torch.int32)
-
-    @staticmethod
-    def apply_token_bitmask_inplace(scores, bitmask) -> None:
-        pass
-
-
-def _processor_with_stub(matchers, eos=2, vocab=64):
-    proc = Seq2SeqXGrammarLogitsProcessor.__new__(Seq2SeqXGrammarLogitsProcessor)
-    proc._xgr = _StubXgr()
-    proc.compiled_grammar = object()
-    proc.vocab_size = vocab
-    proc.start_len = 1
-    proc.eos_token_id = eos
-    proc.pad_token_id = 0
-    proc.matchers = matchers
-    proc._dead_rows = set()
-    proc.bitmask = _StubXgr().allocate_token_bitmask(len(matchers), vocab)
-    return proc
-
-
-def test_terminated_rows_are_reset_to_eos_only():
-    proc = _processor_with_stub([_StubMatcher(terminated=True), _StubMatcher(terminated=False)])
-    input_ids = torch.full((2, 3), 1, dtype=torch.long)
-    scores = torch.zeros((2, 64))
-    proc(input_ids, scores)
-    # Row 0 must allow only EOS (and PAD): every other token bit is cleared.
-    eos_word, eos_bit = divmod(2, 32)
-    pad_word, pad_bit = divmod(0, 32)
-    for w in range(proc.bitmask.shape[1]):
-        for bit in range(32):
-            tid = w * 32 + bit
-            if tid in (2, 0):
-                continue
-            assert not (int(proc.bitmask[0, w]) >> bit & 1), f"terminated row still allows token {tid}"
-
-
-def test_dead_rows_are_reset_unconstrained():
-    proc = _processor_with_stub([_StubMatcher(), _StubMatcher()])
-    proc._dead_rows.add(0)
-    input_ids = torch.full((2, 3), 1, dtype=torch.long)
-    scores = torch.zeros((2, 64))
-    proc(input_ids, scores)
-    # Dead row is fully unconstrained (all bits set), not carrying stale grammar bits.
-    assert int(proc.bitmask[0].sum()) == proc.bitmask.shape[1] * -1 or (proc.bitmask[0] == -1).all()
-
-
-def test_ebnf_supports_cast_quoted_ids_and_qualified_star():
-    tables = _splitting_tables()
-    ebnf = build_sqlite_schema_ebnf(tables, [])
-    assert 'ws "AS" ws type_name' in ebnf, "CAST(x AS TYPE) must be a direct alternative"
-    assert '"`order_items`"' in ebnf and '"\\"order_items\\""' in ebnf
-    assert 'table_name "." "*"' in ebnf, "select_item must accept t.*"
-    # Ungrounded backdoor removed: ident "." is restricted to real column names.
-    assert 'ident "." (ident | "*")' not in ebnf
-
-
-@pytest.mark.parametrize(
-    "sql,expected",
-    [
-        ("SELECT CAST(SUM(order_id) AS INTEGER) FROM order_items", True),
-        ('SELECT CAST("total qty" AS REAL) FROM order_items', True),
-        ("SELECT ROUND(SUM(order_id), 2) FROM order_items", True),
-        ("SELECT order_items.* FROM order_items", True),
-        ("SELECT c.name FROM customers c WHERE c.id = 1", True),
-        ("SELECT c.bar FROM customers c", False),   # alias ok but column must be real
-        ("SELECT ghost.bar FROM customers", False),  # fully ungrounded reference
-    ],
-)
-def test_ebnf_grounding_decisions(shop_bundle, sql, expected):
-    ebnf = build_sqlite_schema_ebnf(shop_bundle.tables, [])
-    if expected:
-        # At minimum the grammar must reference each identifier used.
-        for ident in ("customers", "orders", "tickets", "name", "id", "status"):
-            if ident in sql:
-                assert f'"{ident}"' in ebnf
-    else:
-        assert 'ident "." (ident | "*")' not in ebnf
-
-
-def test_greedy_candidate_zero_is_deterministic(tiny_t5_dir, shop_bundle):
-    parser = GraphixCodeT5Parser.from_pretrained_dir(tiny_t5_dir).eval()
-    text = "Question: how many open tickets\n[SCHEMA] Schema:\n[TBL] tickets: [COL] status TEXT"
-    kwargs = dict(max_source_len=128, max_target_len=24, use_xgrammar=False)
-    outs = parser.generate_candidates(text, shop_bundle, shop_bundle.tables, [], num_candidates=3, **kwargs)
-    greedy = parser.generate_candidates(text, shop_bundle, shop_bundle.tables, [], num_candidates=1, **kwargs)
-    # Candidate 0 of the diverse batch must be the greedy (highest-likelihood) SQL.
-    if outs and greedy:
-        assert outs[0] == greedy[0]
-    # And a single-candidate request is pure greedy regardless of configuration.
-    assert parser.generate_candidates(text, shop_bundle, shop_bundle.tables, [], num_candidates=1, **kwargs) == greedy
-
-
-# --------------------------------------------------------------------------
-# Bug 3: alias joins, fan-out false abstention, evaluation LIMIT injection
 # --------------------------------------------------------------------------
 
 @pytest.fixture()
@@ -375,7 +182,7 @@ def test_engine_evaluation_does_not_inject_limit(tmp_path, engine_config, shop_d
     engine.db_registry["shop"] = (shop_bundle, v_idx, shop_db)
 
     monkeypatch.setattr(
-        GraphixCodeT5Parser, "generate_candidates",
+        StructuredParser, "generate_candidates",
         lambda self, source_text, bundle, tables, value_matches, **kw: ["SELECT name FROM customers"],
     )
     resp = engine.answer(db_id="shop", question="list all people")
@@ -398,7 +205,7 @@ def test_engine_answer_default_limit_none_semantics(tmp_path, engine_config, sho
     v_idx.build_from_db(f"sqlite:///{shop_db.resolve()}", shop_bundle)
     engine.db_registry["shop"] = (shop_bundle, v_idx, shop_db)
     monkeypatch.setattr(
-        GraphixCodeT5Parser, "generate_candidates",
+        StructuredParser, "generate_candidates",
         lambda self, source_text, bundle, tables, value_matches, **kw: ["SELECT name FROM customers"],
     )
     resp = engine.answer(db_id="shop", question="list the people again", default_limit=5)
@@ -541,7 +348,7 @@ def test_health_endpoint_reports_models_loaded(tmp_path, engine_config, shop_db,
     resp = client.get("/health")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["models_loaded"]["parser"] is True
+    assert body["models_loaded"]["parser"] is False
     assert body["models_loaded"]["verifier"] is False  # untrained artifact -> degraded mode is visible
     assert body["registered_databases"] == ["shop"]
 
@@ -613,9 +420,9 @@ def test_evaluator_reports_per_difficulty_and_source_breakdown(shop_db: Path):
 # Trainer bookkeeping
 # --------------------------------------------------------------------------
 
-def test_exact_total_steps_for_partial_accumulation_windows(tmp_path: Path, tiny_t5_dir, tiny_modernbert_dir):
+def test_exact_total_steps_for_partial_accumulation_windows(tmp_path: Path, tiny_modernbert_dir):
     # 5 batches with grad_accum_steps=2 -> 3 optimizer steps per epoch, 2 epochs = 6.
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=2, stage="parser")
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=2, stage="parser")
     cfg.training.grad_accum_steps = 2
     cfg.training.num_workers = 0
     from nl2sql.training.trainer import NL2SQLTrainer
@@ -666,9 +473,9 @@ def test_checkpoint_persists_patience_left(tmp_path: Path):
     assert meta["patience_left"] == 1
 
 
-def test_epoch_boundary_resume_never_replays_batches(tmp_path: Path, tiny_t5_dir, tiny_modernbert_dir, training_setup):
+def test_epoch_boundary_resume_never_replays_batches(tmp_path: Path, tiny_modernbert_dir, training_setup):
     records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=2, stage="parser")
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=2, stage="parser")
     cfg.training.num_workers = 0
     from nl2sql.training.trainer import NL2SQLTrainer
 
@@ -684,9 +491,9 @@ def test_epoch_boundary_resume_never_replays_batches(tmp_path: Path, tiny_t5_dir
     assert len(res2["history"]) == 2
 
 
-def test_verifier_mining_compiles_gold_and_candidates(tmp_path: Path, tiny_t5_dir, tiny_modernbert_dir, monkeypatch, training_setup):
+def test_verifier_mining_compiles_gold_and_candidates(tmp_path: Path, tiny_modernbert_dir, monkeypatch, training_setup):
     records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=1, stage="verifier")
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="verifier")
     cfg.training.num_workers = 0
     from nl2sql.compiler import sql_compiler as compiler_mod
     from nl2sql.training.trainer import NL2SQLTrainer
@@ -701,8 +508,9 @@ def test_verifier_mining_compiles_gold_and_candidates(tmp_path: Path, tiny_t5_di
     monkeypatch.setattr("nl2sql.training.trainer.compile_and_validate_sql", spy)
 
     parser_art = tmp_path / "art" / "parser"
-    from nl2sql.models.graphix_parser import GraphixCodeT5Parser
-    GraphixCodeT5Parser.from_pretrained_dir(tiny_t5_dir).save_pretrained(parser_art)
+    from nl2sql.models.structured_parser import StructuredParser
+    trained = NL2SQLTrainer(cfg).train_parser(records, [], caches)
+    StructuredParser.from_pretrained_dir(trained["artifact_dir"]).save_pretrained(parser_art)
 
     trainer = NL2SQLTrainer(cfg)
     samples = trainer.mine_verifier_samples(records[:2], caches, parser_art, max_records=2)
@@ -776,80 +584,6 @@ def test_fanout_alias_resolution_is_per_select_not_global():
     assert res.fanout_warnings, "per-Select alias resolution missed a genuine fan-out"
 
 
-def test_parse_schema_owners_clears_foreign_keys_and_pad_boundary():
-    tables = _mixed_case_bundle().tables
-    prompt = format_schema_for_parser(_mixed_case_bundle(), tables, [], "how many", "")
-    assert "Foreign Keys:" in prompt
-    toks = prompt.replace("\n", " ").split() + ["<pad>"] * 3
-    q_end = toks.index("[SCHEMA]")
-    owner_table, owner_col = GraphixCodeT5Parser._parse_schema_owners(toks, tables, q_end)
-
-    # Table blocks themselves still resolve to owners ("Customers:" carries the
-    # trailing colon of the prompt's [TBL] header format).
-    def _pos(prefix: str) -> int:
-        return next(i for i, t in enumerate(toks) if str(t).startswith(prefix))
-
-    for name in ("Customers", "Orders", "Tickets"):
-        idx = _pos(name)
-        assert all(owner_table[i] is not None for i in range(idx, idx + 2)), f"{name} block lost its owner"
-
-    # The Foreign Keys summary line and the trailing <pad> fillers must NOT inherit
-    # the last table's owner (spurious REL_SAME_TABLE / REL_FK_EDGE biases).
-    fk_start = toks.index("Foreign")
-    assert all(o is None for o in owner_table[fk_start:]), "Foreign Keys line bled into table owner spans"
-    assert all(o is None for o in owner_col[fk_start:])
-
-
-def test_ebnf_covers_iif_unary_minus_and_common_sqlite_functions():
-    """String-level grammar walk: the previously-rejected BIRD/SQLite constructs parse."""
-    xgrammar = pytest.importorskip("xgrammar", reason="optional extra 'constrained' not installed")
-    import re as _re
-
-    tables = [
-        TableInfo(name="orders", columns=[
-            ColumnInfo(name="id", data_type="INTEGER"), ColumnInfo(name="total", data_type="REAL"),
-            ColumnInfo(name="status", data_type="TEXT"),
-        ]),
-        TableInfo(name="customers", columns=[
-            ColumnInfo(name="id", data_type="INTEGER"), ColumnInfo(name="name", data_type="TEXT"),
-        ]),
-    ]
-    t_info = xgrammar.TokenizerInfo(["<pad>", "</s>"], vocab_size=2)
-    compiler = xgrammar.GrammarCompiler(t_info, cache_enabled=False)
-
-    def grammar_accepts(sql: str) -> bool:
-        compiled = compiler.compile_grammar(build_sqlite_schema_ebnf(tables, []))
-        matcher = xgrammar.GrammarMatcher(compiled)
-        for piece in _re.findall(r"\s*(?:'[^']*'|[A-Za-z_][A-Za-z0-9_]*|[0-9]+(?:\.[0-9]+)?|\S)", sql):
-            if not matcher.accept_string(piece):
-                return False
-        return matcher.is_completed()
-
-    accepted = [
-        "SELECT IIF(total > 100, 1, 0) FROM orders",       # IIF: first arg is a cond
-        "SELECT SUM(IIF(status = 'open', 1, 0)) FROM orders",
-        "SELECT - total FROM orders",                        # unary negation on a column
-        "SELECT - ( total + 1 ) FROM orders",                # unary negation on parens
-        "SELECT id FROM orders WHERE - total < 5",
-        "SELECT NULLIF(total, 0) FROM orders",
-        "SELECT GROUP_CONCAT(name) FROM customers",
-        "SELECT GROUP_CONCAT(name, ',') FROM customers",
-        "SELECT GROUP_CONCAT(DISTINCT name) FROM customers",
-        "SELECT TOTAL(total) FROM orders",
-        "SELECT INSTR(name, 'a') FROM customers",
-        "SELECT SIGN(total) FROM orders",
-        "SELECT TYPEOF(total) FROM orders",
-        "SELECT id FROM orders WHERE total < -5",            # negative literals kept
-        "SELECT CAST(SUM(total) AS INTEGER) FROM orders",    # pre-existing coverage intact
-    ]
-    for sql in accepted:
-        assert grammar_accepts(sql), f"grammar rejected valid SQLite: {sql}"
-
-    rejected = ["SELECT ghost FROM orders", "SELECT total FROM ghosts", "SELECT NOPEFN(total) FROM orders"]
-    for sql in rejected:
-        assert not grammar_accepts(sql), f"grammar accepted invalid SQL: {sql}"
-
-
 def test_engine_rbac_filters_value_matches_from_prompt(tmp_path, engine_config, shop_db, shop_bundle):
     from nl2sql.db.value_index import ValueMatch
     from nl2sql.retrieval.schema_retriever import RetrievalResult
@@ -878,7 +612,7 @@ def test_engine_rbac_filters_value_matches_from_prompt(tmp_path, engine_config, 
         return ["SELECT name FROM customers"]
 
     monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(GraphixCodeT5Parser, "generate_candidates", fake_generate)
+    monkeypatch.setattr(StructuredParser, "generate_candidates", fake_generate)
     try:
         resp = engine.answer(
             db_id="shop", question="how many open tickets for Alice",
@@ -886,7 +620,7 @@ def test_engine_rbac_filters_value_matches_from_prompt(tmp_path, engine_config, 
         )
         assert not resp.abstained, resp.reason
         # Grounded literals from forbidden tables must not leak into the parser prompt
-        # or the XGrammar literal grounding.
+        # or the parser’s grounded literal candidates.
         assert [v.table_name for v in captured["value_matches"]] == ["customers"]
         assert "tickets.status" not in captured["source_text"]
         assert "customers.name = 'Alice'" in captured["source_text"]
@@ -1008,7 +742,7 @@ def test_register_endpoint_registers_database_at_runtime(tmp_path, engine_config
     # The freshly registered DB actually serves /query.
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(
-        GraphixCodeT5Parser, "generate_candidates",
+        StructuredParser, "generate_candidates",
         lambda self, source_text, bundle, tables, value_matches, **kw: ["SELECT name FROM customers"],
     )
     try:
@@ -1023,7 +757,7 @@ def test_temperature_calibration_actually_fits_temperature(tmp_path: Path, tiny_
     from nl2sql.models.verifier import ModernBertVerifier
     from nl2sql.training.trainer import NL2SQLTrainer
 
-    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, tiny_modernbert_dir, epochs=1)
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1)
     trainer = NL2SQLTrainer(cfg)
     model = ModernBertVerifier(str(tiny_modernbert_dir))
 
@@ -1051,7 +785,7 @@ def test_temperature_calibration_actually_fits_temperature(tmp_path: Path, tiny_
 
 
 def test_train_verifier_calibrates_and_saves_best_epoch_weights(
-    tmp_path: Path, tiny_t5_dir: Path, tiny_modernbert_dir: Path, training_setup
+    tmp_path: Path, tiny_modernbert_dir: Path, training_setup
 ):
     """train_verifier must reload the BEST artifact before calibration: the in-memory
     model after early stopping sits on the (possibly overfit) final epoch, and
@@ -1060,7 +794,7 @@ def test_train_verifier_calibrates_and_saves_best_epoch_weights(
     from nl2sql.training.trainer import NL2SQLTrainer
 
     records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir, epochs=2, stage="verifier")
+    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=2, stage="verifier")
     cfg.training.num_workers = 0
     cfg.training.save_every_steps = 10**9  # epoch-boundary checkpoints only
     trainer = NL2SQLTrainer(cfg)
@@ -1272,14 +1006,3 @@ def test_amp_dtype_bf16_unsupported_gpu_degrades_to_fp32(monkeypatch, tmp_path):
 
     cfg.training.mixed_precision = "no"
     assert trainer._amp_dtype() is None
-
-
-def test_graphix_parser_materializes_fp32_weights(tiny_t5_dir):
-    """codet5p-220m ships fp16 weights; the parser must materialize fp32 or the
-    transformers-5.2x T5 SDPA position-bias mask overflows c10::Half mid-forward
-    ("value cannot be converted to type c10::Half without overflow")."""
-    from nl2sql.models.graphix_parser import GraphixCodeT5Parser
-
-    parser = GraphixCodeT5Parser(str(tiny_t5_dir))
-    dtypes = {p.dtype for p in parser.model.parameters()}
-    assert dtypes == {torch.float32}

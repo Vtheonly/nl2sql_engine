@@ -1,6 +1,6 @@
 """Shared fixtures: synthetic SQLite databases, tiny offline models, and configs.
 
-The tiny models (a ~215K-param T5 and a ~22K-param ModernBERT) let the full
+A tiny ModernBERT encoder and the structured parser let the full
 training/inference stack run end-to-end in CI without downloading any weights.
 """
 from __future__ import annotations
@@ -14,8 +14,6 @@ from transformers import (
     ModernBertConfig,
     ModernBertModel,
     PreTrainedTokenizerFast,
-    T5Config,
-    T5ForConditionalGeneration,
 )
 
 from nl2sql.config import DataConfig, EngineConfig, HubConfig, ModelConfig, TrainingConfig
@@ -77,27 +75,6 @@ VOCAB_WORDS = [
 
 
 @pytest.fixture(scope="session")
-def tiny_t5_dir(tmp_path_factory: Path) -> Path:
-    out = tmp_path_factory.mktemp("tiny_t5")
-    tok = build_wordlevel_tokenizer(VOCAB_WORDS, ["[TBL]", "[COL]", "[PK]", "[FK]", "[VAL]"])
-    cfg = T5Config(
-        vocab_size=len(tok),
-        d_model=32,
-        d_ff=64,
-        num_heads=4,
-        num_layers=2,
-        num_decoder_layers=2,
-        pad_token_id=0,
-        decoder_start_token_id=0,
-        eos_token_id=2,
-    )
-    model = T5ForConditionalGeneration(cfg)
-    model.save_pretrained(out)
-    tok.save_pretrained(out)
-    return out
-
-
-@pytest.fixture(scope="session")
 def tiny_modernbert_dir(tmp_path_factory: Path) -> Path:
     out = tmp_path_factory.mktemp("tiny_modernbert")
     tok = build_wordlevel_tokenizer(VOCAB_WORDS, ["[TBL]", "[COL]"])
@@ -137,7 +114,6 @@ def shop_bundle(shop_url: str) -> SchemaBundle:
 
 def make_engine_config(
     tmp_dir: Path,
-    tiny_t5: Path,
     tiny_modernbert: Path,
     epochs: int = 1,
     stage: str = "parser",
@@ -160,14 +136,10 @@ def make_engine_config(
         models=ModelConfig(
             embedder_model_id=str(tiny_modernbert),
             linker_model_id=str(tiny_modernbert),
-            parser_model_id=str(tiny_t5),
             verifier_model_id=str(tiny_modernbert),
             linker_max_length=256,
-            parser_max_source_length=256,
-            parser_max_target_length=32,
             verifier_max_length=256,
             num_return_candidates=2,
-            use_xgrammar=False,
         ),
         training=TrainingConfig(
             stage=stage,
@@ -191,5 +163,5 @@ def make_engine_config(
 
 
 @pytest.fixture()
-def engine_config(tmp_path: Path, tiny_t5_dir: Path, tiny_modernbert_dir: Path) -> EngineConfig:
-    return make_engine_config(tmp_path, tiny_t5_dir, tiny_modernbert_dir)
+def engine_config(tmp_path: Path, tiny_modernbert_dir: Path) -> EngineConfig:
+    return make_engine_config(tmp_path, tiny_modernbert_dir)

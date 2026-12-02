@@ -23,7 +23,7 @@ import pytest
 from nl2sql import engine as engine_mod
 from nl2sql.db.value_index import ValueIndex
 from nl2sql.engine import NL2SQLEngine, QueryRequest, create_app
-from nl2sql.models.graphix_parser import GraphixCodeT5Parser
+from nl2sql.models.structured_parser import StructuredParser
 from nl2sql.models.verifier import ModernBertVerifier
 
 
@@ -38,7 +38,7 @@ def _register(engine: NL2SQLEngine, shop_db: Path, bundle, tmp_path: Path, with_
 
 
 def _mock_parser(monkeypatch, fn) -> None:
-    monkeypatch.setattr(GraphixCodeT5Parser, "generate_candidates", fn)
+    monkeypatch.setattr(StructuredParser, "generate_candidates", fn)
 
 
 class TestTemplateCacheCorrectness:

@@ -19,14 +19,14 @@ from nl2sql.datasets.prepare import (
     EmbedderDataset,
     ExampleRecord,
     LinkerDataset,
-    ParserDataset,
     VerifierDataset,
     format_schema_for_parser,
 )
 from nl2sql.db.introspect import SchemaBundle
 from nl2sql.db.value_index import ValueIndex
 from nl2sql.evaluation.evaluator import execute_sqlite_readonly, results_equivalent
-from nl2sql.models.graphix_parser import GraphixCodeT5Parser
+from nl2sql.compiler.query_plan import abstract_query
+from nl2sql.models.structured_parser import StructuredParser, learn_catalog, question_features
 from nl2sql.models.schema_linker import ModernBertSchemaLinker
 from nl2sql.models.verifier import ModernBertVerifier
 from nl2sql.retrieval.schema_retriever import DenseTableEncoder, HybridSchemaRetriever
@@ -99,31 +99,6 @@ class _LinkerCollate:
             c_lbls.append(torch.tensor([c["label"] for c in item["col_items"]], dtype=torch.float32))
         enc = self.tokenizer(texts, padding=True, truncation=True, max_length=self.max_length, return_tensors="pt")
         return {"input_ids": enc["input_ids"], "attention_mask": enc["attention_mask"], "table_labels": t_lbls, "column_labels": c_lbls}
-
-
-class _ParserCollate:
-    def __init__(self, tokenizer: Any, max_source_length: int, max_target_length: int) -> None:
-        self.tokenizer = tokenizer
-        self.max_source_length = max_source_length
-        self.max_target_length = max_target_length
-        self.pad_token_id = getattr(tokenizer, "pad_token_id", 0)
-
-    def __call__(self, batch: list[dict[str, Any]]) -> dict[str, Any]:
-        src_enc = self.tokenizer(
-            [b["source_text"] for b in batch], padding=True, truncation=True,
-            max_length=self.max_source_length, return_tensors="pt",
-        )
-        tgt_enc = self.tokenizer(
-            text_target=[b["target_sql"] for b in batch], padding=True, truncation=True,
-            max_length=self.max_target_length, return_tensors="pt",
-        )
-        labels = tgt_enc["input_ids"].clone()
-        labels[labels == self.pad_token_id] = -100
-        rel = GraphixCodeT5Parser.build_relation_matrix(
-            src_enc["input_ids"], self.tokenizer,
-            [b["bundle"] for b in batch], [b["selected_tables"] for b in batch], [b["value_matches"] for b in batch],
-        )
-        return {"input_ids": src_enc["input_ids"], "attention_mask": src_enc["attention_mask"], "labels": labels, "rel_matrix": rel}
 
 
 class _VerifierCollate:
@@ -406,18 +381,42 @@ class NL2SQLTrainer:
         return self._run_generic_loop("linker", model, t_loader, v_loader, step, lambda m, d: m.save_pretrained(d))
 
     def train_parser(self, train_records: list[ExampleRecord], val_records: list[ExampleRecord], caches: dict[str, tuple[SchemaBundle, ValueIndex]]) -> dict[str, Any]:
-        model = GraphixCodeT5Parser(self.cfg.models.parser_model_id)
-        train_ds = ParserDataset(train_records, caches, perturb_prob=self.cfg.data.schema_perturbation_prob, seed=self.cfg.seed)
-        val_ds = ParserDataset(val_records, caches, perturb_prob=0.0, seed=self.cfg.seed) if val_records else None
+        entries, train_labels = learn_catalog(train_records, caches, self.cfg.models.parser_max_plans)
+        indices = {entry.plan: i + 1 for i, entry in enumerate(entries)}
+        val_labels = []
+        for rec in val_records:
+            label = abstract_query(rec.sql, caches[rec.db_id][0])
+            val_labels.append(indices.get(label.plan, 0) if label else 0)
 
-        collate = _ParserCollate(model.tokenizer, self.cfg.models.parser_max_source_length, self.cfg.models.parser_max_target_length)
+        def dataset(records, labels):
+            features = torch.stack([question_features(r.question, r.evidence) for r in records])
+            return torch.utils.data.TensorDataset(features, torch.tensor(labels))
 
-        def step(m, batch, dev):
-            return m(batch["input_ids"].to(dev), batch["attention_mask"].to(dev), batch["labels"].to(dev), batch["rel_matrix"].to(dev)).loss
+        train_ds = dataset(train_records, train_labels)
+        model = StructuredParser(entries)
+        # Initialize each intent with the centroid of its training questions.
+        # Training then optimizes the same finite classifier with cross-entropy.
+        features, targets = train_ds.tensors
+        with torch.no_grad():
+            weights = model.classifier.weight
+            weights.zero_()
+            model.classifier.bias.zero_()
+            weights.index_add_(0, targets, features)
+            weights.copy_(4 * nn.functional.normalize(weights, dim=1))
+        train_loader = self._loader(train_ds, None, self.cfg.training.batch_size, True)
+        val_loader = (self._loader(dataset(val_records, val_labels), None, self.cfg.training.batch_size, False)
+                      if val_records else None)
 
-        t_loader = self._loader(train_ds, collate, batch_size=self.cfg.training.batch_size, shuffle=True)
-        v_loader = self._loader(val_ds, collate, batch_size=self.cfg.training.batch_size, shuffle=False) if val_ds and len(val_ds) > 0 else None
-        return self._run_generic_loop("parser", model, t_loader, v_loader, step, lambda m, d: m.save_pretrained(d))
+        def step(m, batch, device):
+            x, y = batch
+            return nn.functional.cross_entropy(m(x.to(device)), y.to(device))
+
+        result = self._run_generic_loop("parser", model, train_loader, val_loader, step,
+                                        lambda m, path: m.save_pretrained(path))
+        result["plan_classes"] = len(entries)
+        result["train_supported"] = sum(label != 0 for label in train_labels)
+        result["val_supported"] = sum(label != 0 for label in val_labels)
+        return result
 
     def _serve_time_tables(
         self,
@@ -458,18 +457,17 @@ class NL2SQLTrainer:
         ``mining_batch_size``, ~32) instead of one flat 1-by-1 loop: table selection,
         gold compilation/execution, candidate compilation/execution and sample
         emission all run per chunk with chunk-level progress logging, so a multi-hour
-        mining pass is observable and restartable per chunk. Candidate generation
-        itself stays per record (single-source beam search API on the parser, which
-        is deliberately kept clean for the CodeT5+ baseline comparison).
+        mining pass is observable and restartable per chunk. Plan selection and grounding use the same candidate API as serving.
         """
         chunk = int(batch_size or self.cfg.training.mining_batch_size)
-        parser = GraphixCodeT5Parser.from_pretrained_dir(parser_dir, map_location=str(self.device)).to(self.device)
+        parser = StructuredParser.from_pretrained_dir(parser_dir, map_location=str(self.device)).to(self.device)
 
         art_dir = Path(self.cfg.training.output_dir) / "artifacts"
         # Same retrieval stack as the serving engine, so mined samples match the
         # inference-time table distribution (and SQLGlot-canonical SQL formatting).
         try:
-            embedder = DenseTableEncoder(self.cfg.models.embedder_model_id, device=str(self.device))
+            embedder_path = art_dir / "embedder"
+            embedder = DenseTableEncoder(str(embedder_path) if embedder_path.is_dir() else self.cfg.models.embedder_model_id, device=str(self.device))
             retriever = HybridSchemaRetriever(embedder)
         except Exception as exc:
             logger.warning("Could not load embedder for verifier mining (%s); using tables[:8].", exc)
@@ -515,9 +513,7 @@ class NL2SQLTrainer:
 
                     cands = parser.generate_candidates(
                         schema_txt, bundle, tables, val_hits, num_candidates=3,
-                        max_source_len=self.cfg.models.parser_max_source_length,
-                        max_target_len=self.cfg.models.parser_max_target_length,
-                        use_xgrammar=self.cfg.models.use_xgrammar,
+                        question=rec.question, evidence=rec.evidence,
                     )
                     for c_sql in cands:
                         try:

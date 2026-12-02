@@ -9,7 +9,7 @@ import pytest
 from nl2sql.compiler.sql_compiler import SQLSecurityError, compile_and_validate_sql
 from nl2sql.db.value_index import ValueIndex
 from nl2sql.engine import NL2SQLEngine, QueryRequest, create_app
-from nl2sql.models.graphix_parser import GraphixCodeT5Parser
+from nl2sql.models.structured_parser import StructuredParser
 
 
 def _build_engine(tmp_path: Path, cfg) -> NL2SQLEngine:
@@ -31,7 +31,7 @@ def test_engine_answer_success_and_cache(
 
     gold = "SELECT COUNT(*) FROM tickets WHERE status = 'open'"
     monkeypatch.setattr(
-        GraphixCodeT5Parser, "generate_candidates",
+        StructuredParser, "generate_candidates",
         lambda self, source_text, bundle, tables, value_matches, **kw: [gold, "SELECT 1"],
     )
 
@@ -61,7 +61,7 @@ def test_engine_abstains_when_all_candidates_invalid(
     _register(engine, shop_db, shop_bundle, tmp_path)
 
     monkeypatch.setattr(
-        GraphixCodeT5Parser, "generate_candidates",
+        StructuredParser, "generate_candidates",
         lambda self, source_text, bundle, tables, value_matches, **kw: ["DELETE FROM customers", "SELECT * FROM ghost"],
     )
     resp = engine.answer(db_id="shop", question="How many open tickets for Alice?")
@@ -77,7 +77,7 @@ def test_engine_abstains_on_failed_execution(
 
     # Valid schema-wise but broken at runtime: unknown column
     monkeypatch.setattr(
-        GraphixCodeT5Parser, "generate_candidates",
+        StructuredParser, "generate_candidates",
         lambda self, source_text, bundle, tables, value_matches, **kw: ["SELECT missing_col FROM tickets"],
     )
     resp = engine.answer(db_id="shop", question="How many open tickets for Alice?")
@@ -92,7 +92,7 @@ def test_engine_rbac_blocks_disallowed_tables(
 
     gold = "SELECT COUNT(*) FROM tickets WHERE status = 'open'"
     monkeypatch.setattr(
-        GraphixCodeT5Parser, "generate_candidates",
+        StructuredParser, "generate_candidates",
         lambda self, source_text, bundle, tables, value_matches, **kw: [gold],
     )
     resp = engine.answer(db_id="shop", question="How many open tickets?", allowed_tables=["customers"])
@@ -115,7 +115,7 @@ def test_fastapi_query_endpoint(
 
     gold = "SELECT COUNT(*) FROM tickets WHERE status = 'open'"
     monkeypatch.setattr(
-        GraphixCodeT5Parser, "generate_candidates",
+        StructuredParser, "generate_candidates",
         lambda self, source_text, bundle, tables, value_matches, **kw: [gold],
     )
 
