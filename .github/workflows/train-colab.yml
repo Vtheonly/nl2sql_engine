@@ -26,10 +26,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
-      GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/colab-adc.json
       COLAB_SESSION: nl2sql-${{ github.run_id }}-${{ github.run_attempt }}
       EPOCHS: ${{ inputs.epochs }}
     steps:
+      - name: Set temporary credential path
+        run: echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/colab-adc.json" >> "$GITHUB_ENV"
       - name: Authenticate and install Colab CLI
         env:
           COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
