@@ -80,7 +80,8 @@ class TrainingConfig(BaseModel):
 class HubConfig(BaseModel):
     enabled: bool = False
     repo_id: Optional[str] = None
-    token: Optional[str] = None
+    # Runtime input only. Snapshots and checkpoint config dumps share this model.
+    token: Optional[str] = Field(default=None, exclude=True, repr=False)
     private: bool = True
     push_checkpoints: bool = False
     push_final_models: bool = True

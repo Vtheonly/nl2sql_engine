@@ -85,7 +85,9 @@ class CheckpointManager:
         os.replace(tmp_dir, step_dir)
 
         latest_ptr = self.ckpt_root / stage / "latest.txt"
-        latest_ptr.write_text(str(step_dir), encoding="utf-8")
+        tmp_ptr = latest_ptr.with_suffix(".tmp")
+        tmp_ptr.write_text(step_dir.name, encoding="utf-8")
+        os.replace(tmp_ptr, latest_ptr)
 
         if is_best:
             best_dir = self.ckpt_root / stage / "best"
@@ -109,18 +111,20 @@ class CheckpointManager:
         if not resume_from:
             return None
         if resume_from == "auto":
-            latest_ptr = self.ckpt_root / stage / "latest.txt"
-            if latest_ptr.exists():
-                p = Path(latest_ptr.read_text(encoding="utf-8").strip())
-                if (p / "trainer_state.pt").exists():
-                    return p
+            stage_dir = self.ckpt_root / stage
+            latest_ptr = stage_dir / "latest.txt"
+            if not latest_ptr.is_file():
+                return None
+            # Old pointers contained the writer's full or working-directory-relative
+            # path. Resolve the step in the current run after download or relocation.
+            name = Path(latest_ptr.read_text(encoding="utf-8").strip()).name
+            if not name.startswith("step_") or not name[5:].isdigit():
+                return None
+            p = stage_dir / name
+        else:
+            p = Path(resume_from)
+        if not (p / "trainer_state.pt").is_file():
             return None
-        p = Path(resume_from)
-        if not (p / "trainer_state.pt").exists():
-            return None
-        # An explicit path may belong to a DIFFERENT stage (copied directory, wrong
-        # hand-written path): loading it would silently graft the parser's optimizer
-        # state onto the verifier. meta.json records the stage without a torch.load.
         meta_path = p / "meta.json"
         if meta_path.exists():
             try:

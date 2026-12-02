@@ -1257,6 +1257,7 @@ def test_amp_dtype_bf16_unsupported_gpu_degrades_to_fp32(monkeypatch, tmp_path):
             stage="parser", output_dir=tmp_path / "run", mixed_precision="bf16", device="cuda"
         ),
     )
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     trainer = NL2SQLTrainer(cfg)
     assert trainer.device.type == "cuda"
 

@@ -233,6 +233,16 @@ class TestConfig:
         over = load_config(p, overrides={"training": {"epochs": 9}})
         assert over.training.epochs == 9 and over.training.batch_size == 4
 
+    def test_hub_credential_is_runtime_only(self, tmp_path: Path) -> None:
+        marker = "test-only-credential"
+        cfg = EngineConfig.model_validate({"hub": {"enabled": True, "token": marker}})
+        assert cfg.hub.token == marker
+        assert marker not in repr(cfg)
+        assert "token" not in cfg.model_dump(mode="json")["hub"]
+        snapshot = save_config(cfg, tmp_path / "run.yaml")
+        assert marker not in snapshot.read_text()
+        assert load_config(snapshot).hub.token is None
+
     def test_invalid_values_rejected(self) -> None:
         with pytest.raises(Exception):
             TrainingConfig(epochs=0)
@@ -292,6 +302,23 @@ class TestCheckpointManager:
     def test_resolve_auto_missing_latest(self, tmp_path: Path) -> None:
         mgr = self._mgr(tmp_path)
         assert mgr.resolve_resume_path("parser", "auto") is None
+
+    @pytest.mark.parametrize("legacy_pointer", [False, True])
+    def test_resume_after_moving_run(self, tmp_path: Path, legacy_pointer: bool) -> None:
+        mgr = self._mgr(tmp_path)
+        model = torch.nn.Linear(1, 1)
+        opt = torch.optim.AdamW(model.parameters())
+        step = mgr.save("parser", model, opt, None, None, 1, 3, 0.2, {}, [])
+        pointer = step.parent / "latest.txt"
+        assert pointer.read_text() == step.name
+        if legacy_pointer:
+            pointer.write_text(str(step))
+        moved = mgr.run_dir.rename(tmp_path / "restored")
+        restored = CheckpointManager(moved)
+        expected = moved / "checkpoints" / "parser" / step.name
+        assert restored.resolve_resume_path("parser", "auto") == expected
+        (expected / "meta.json").write_text('{"stage": "verifier"}')
+        assert restored.resolve_resume_path("parser", "auto") is None
 
     def test_rng_roundtrip(self, tmp_path: Path) -> None:
         set_seed(3)

@@ -301,3 +301,10 @@ def test_pipeline_end_to_end(
 
     # Hub upload is a no-op when disabled
     assert pipeline.push_artifacts() is None
+
+
+def test_requested_cuda_is_checked_before_training(engine_config, monkeypatch):
+    engine_config.training.device = "cuda"
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    with pytest.raises(RuntimeError, match="CUDA was requested"):
+        NL2SQLTrainer(engine_config)

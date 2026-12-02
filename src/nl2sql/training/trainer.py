@@ -165,6 +165,8 @@ class NL2SQLTrainer:
         self.cfg = cfg
         set_seed(cfg.seed)
         self.device = torch.device(cfg.training.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        if self.device.type == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError("CUDA was requested for training but is unavailable in this runtime.")
         self.ckpt_mgr = CheckpointManager(cfg.training.output_dir, keep_last_k=cfg.training.keep_last_k_checkpoints)
         self.metrics_history: list[dict[str, Any]] = []
 
