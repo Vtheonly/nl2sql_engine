@@ -1,0 +1,87 @@
+name: Train on Colab GPU
+
+on:
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: Training epochs per stage
+        type: choice
+        options: ['1', '3', '5']
+        default: '5'
+      upload_checkpoints:
+        description: Upload model and checkpoint archive to this public repository's Actions artifacts
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nl2sql-colab-training
+  cancel-in-progress: false
+
+jobs:
+  train:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/colab-adc.json
+      COLAB_SESSION: nl2sql-${{ github.run_id }}-${{ github.run_attempt }}
+      EPOCHS: ${{ inputs.epochs }}
+    steps:
+      - name: Authenticate and install Colab CLI
+        env:
+          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -z "$COLAB_ADC_JSON" ]; then
+            echo "::error::Set the COLAB_ADC_JSON Actions secret before starting training."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$COLAB_ADC_JSON" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          python -m pip install google-colab-cli
+          mkdir -p ~/.ssh
+          ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
+      - name: Provision T4 GPU
+        id: provision
+        run: colab --auth=adc new -s "$COLAB_SESSION" --gpu T4
+      - name: Verify GPU and train all four stages over SSH
+        timeout-minutes: 300
+        run: |
+          set -euo pipefail
+          colab --auth=adc ssh -s "$COLAB_SESSION" -- "nvidia-smi && git clone https://github.com/Vtheonly/nl2sql_engine.git /content/nl2sql_engine && cd /content/nl2sql_engine && git checkout --detach ${GITHUB_SHA} && python -m pip install -e . && python -u scripts/train_colab.py --epochs ${EPOCHS}"
+      - name: Collect evaluation reports
+        if: always() && steps.provision.outcome == 'success'
+        run: |
+          colab --auth=adc ssh -s "$COLAB_SESSION" -- 'cd /content/nl2sql_engine && if [ -d workspace/runs/colab-structured/eval ]; then tar -czf /tmp/nl2sql-eval.tar.gz -C workspace/runs/colab-structured eval; fi'
+          colab --auth=adc download -s "$COLAB_SESSION" /tmp/nl2sql-eval.tar.gz ./nl2sql-eval.tar.gz
+        continue-on-error: true
+      - name: Upload evaluation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: colab-evaluation
+          path: nl2sql-eval.tar.gz
+          if-no-files-found: ignore
+      - name: Collect optional checkpoint archive
+        if: always() && steps.provision.outcome == 'success' && inputs.upload_checkpoints
+        run: |
+          colab --auth=adc ssh -s "$COLAB_SESSION" -- 'cd /content/nl2sql_engine && tar -czf /tmp/nl2sql-run.tar.gz -C workspace/runs colab-structured'
+          colab --auth=adc download -s "$COLAB_SESSION" /tmp/nl2sql-run.tar.gz ./nl2sql-run.tar.gz
+      - name: Upload optional checkpoint archive
+        if: always() && inputs.upload_checkpoints
+        uses: actions/upload-artifact@v4
+        with:
+          name: colab-training-checkpoints
+          path: nl2sql-run.tar.gz
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Release Colab GPU and remove credential file
+        if: always()
+        run: |
+          if [ "${{ steps.provision.outcome }}" = success ]; then
+            colab --auth=adc stop -s "$COLAB_SESSION" || echo "::warning::Could not confirm Colab GPU release."
+          fi
+          rm -f "$GOOGLE_APPLICATION_CREDENTIALS"
