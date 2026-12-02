@@ -33,10 +33,15 @@ jobs:
       - name: Authenticate and install Colab CLI
         env:
           COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
+          SAVE_CHECKPOINTS: ${{ inputs.upload_checkpoints }}
         run: |
           set -euo pipefail
           if [ -z "$COLAB_ADC_JSON" ]; then
             echo "::error::Set the COLAB_ADC_JSON Actions secret before starting training."
+            exit 1
+          fi
+          if [ "$SAVE_CHECKPOINTS" != true ]; then
+            echo "::error::Select upload_checkpoints to preserve training output. Artifacts in this public repository can be downloaded by other signed-in GitHub users."
             exit 1
           fi
           umask 077
