@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Callable
 
 from nl2sql.artifacts.hub import HubArtifactManager
 from nl2sql.config import EngineConfig, load_config, save_config
@@ -85,6 +85,7 @@ class NL2SQLPipeline:
         split: str = "test",
         use_oracle_evidence: bool = False,
         max_samples: Optional[int] = None,
+        prediction_observer: Optional[Callable[[ExampleRecord, dict[str, Any]], None]] = None,
     ) -> EvalMetrics:
         if not self.caches:
             self.prepare_data()
@@ -104,14 +105,18 @@ class NL2SQLPipeline:
             sqlite_p = db_paths[0] if db_paths else None
             engine.db_registry[db_id] = (bundle, v_idx, sqlite_p)
 
+        def predict(rec: ExampleRecord) -> dict[str, Any]:
+            prediction = engine.answer(
+                db_id=rec.db_id, question=rec.question,
+                evidence=rec.evidence if use_oracle_evidence else "",
+            ).model_dump()
+            if prediction_observer is not None:
+                prediction_observer(rec, prediction)
+            return prediction
+
         evaluator = NL2SQLEvaluator()
         metrics = evaluator.evaluate(
-            records,
-            predict_fn=lambda rec: engine.answer(
-                db_id=rec.db_id,
-                question=rec.question,
-                evidence=(rec.evidence if use_oracle_evidence else ""),
-            ).model_dump(),
+            records, predict_fn=predict,
             dataset_name=f"{split}_{'with_evidence' if use_oracle_evidence else 'no_evidence'}",
         )
         eval_dir = Path(self.cfg.training.output_dir) / "eval"
