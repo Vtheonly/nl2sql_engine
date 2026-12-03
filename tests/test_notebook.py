@@ -80,7 +80,7 @@ def test_notebook_contains_no_implementation_logic() -> None:
         src = "".join(cell["source"])
         for match in re.finditer(r"^\s*(?:from|import)\s+([\w.]+)", src, re.MULTILINE):
             root = match.group(1)
-            allowed_roots = {"nl2sql", "pathlib", "os", "sys", "subprocess", "json", "pandas"}
+            allowed_roots = {"nl2sql", "pathlib", "os", "sys", "subprocess", "json", "pandas", "google"}
             assert root.split(".")[0] in allowed_roots, (
                 f"code cell {i} imports {root!r} - notebook must only orchestrate the codebase"
             )
@@ -118,6 +118,11 @@ def test_notebook_orchestrates_public_pipeline_interface(tmp_path: Path, monkeyp
         def from_config_file(cls, path, overrides=None):
             calls.append("from_config_file")
             assert overrides is not None
+            assert overrides["training"]["stage"] == "all"
+            assert overrides["training"]["device"] == "cuda"
+            assert overrides["training"]["epochs"] == 3
+            assert overrides["training"]["resume_from"] == "auto"
+            assert overrides["data"]["use_bird"] is True
             return cls(overrides)
 
         def prepare_data(self):
@@ -129,6 +134,7 @@ def test_notebook_orchestrates_public_pipeline_interface(tmp_path: Path, monkeyp
             return train_results
 
         def evaluate(self, split="test", use_oracle_evidence=False, max_samples=None):
+            assert max_samples == 100
             calls.append(f"evaluate:{split}:{use_oracle_evidence}")
             return metrics_stub
 
@@ -142,11 +148,13 @@ def test_notebook_orchestrates_public_pipeline_interface(tmp_path: Path, monkeyp
     save_config(engine_config, config_path)
     monkeypatch.setattr(pipeline_mod, "NL2SQLPipeline", StubPipeline)
 
-    notebook_globals = {"__name__": "__nb__", "display": lambda *a, **k: None}
+    notebook_globals = {"__name__": "__nb__", "display": lambda *a, **k: None, "Path": Path}
+    monkeypatch.chdir(tmp_path)
 
     # Skip the pip-install setup cell (cell 0); sandbox already has the package installed
     for src in code_cells[1:]:
         src = src.replace('"configs/default_train.yaml"', repr(str(config_path)))
+        src = src.replace('Path("/content/drive/MyDrive/nl2sql_engine")', f'Path({str(tmp_path)!r})')
         exec(compile(src, "<notebook-cell>", "exec"), notebook_globals)  # noqa: S102 - controlled execution
 
     assert calls == [
@@ -154,6 +162,7 @@ def test_notebook_orchestrates_public_pipeline_interface(tmp_path: Path, monkeyp
         "init",
         "prepare_data",
         "train",
+        "evaluate:val:False",
         "evaluate:test:False",
         "evaluate:test:True",
         "evaluate:minidev:False",
