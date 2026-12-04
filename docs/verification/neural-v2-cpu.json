@@ -291,5 +291,257 @@
     "training_examples": 1,
     "held_out_accuracy": null,
     "scope": "single-example optimization proof; no generalization claim"
+  },
+  "equal_sample_evaluation": {
+    "v1": {
+      "val": {
+        "dataset_name": "v1_val",
+        "total_examples": 8,
+        "executable_rate": 0.0,
+        "execution_accuracy": 0.0,
+        "exact_match": 0.0,
+        "r_ves": 0.0,
+        "schema_table_recall": 0.0,
+        "p50_latency_ms": 25.53061449998495,
+        "p95_latency_ms": 28.48583349996261,
+        "throughput_qps": 40.755936629460955,
+        "abstention_rate": 1.0,
+        "selective_execution_accuracy": 0.0,
+        "verifier_auroc": null,
+        "by_difficulty": {
+          "unknown": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "by_source": {
+          "spider_train": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "resource_stats": {
+          "ram_rss_mb": 629.8,
+          "cpu_percent": 22.8,
+          "ram_available_mb": 7068.7,
+          "ram_percent": 29.1,
+          "disk_free_gb": 4.46
+        },
+        "unsupported_reasons": {
+          "Low verifier confidence or failed execution.": 8
+        },
+        "confidence_metrics": {
+          "brier": 0.1103986275,
+          "ece": 0.32857500000000006,
+          "risk_coverage": [
+            {
+              "threshold": 0.3966,
+              "coverage": 0.125,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.3882,
+              "coverage": 0.25,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.3584,
+              "coverage": 0.375,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.343,
+              "coverage": 0.5,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.3101,
+              "coverage": 0.625,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.3082,
+              "coverage": 0.75,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.2795,
+              "coverage": 0.875,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.2446,
+              "coverage": 1.0,
+              "risk": 1.0
+            }
+          ],
+          "examples": 8
+        }
+      },
+      "test": {
+        "dataset_name": "v1_test",
+        "total_examples": 8,
+        "executable_rate": 0.0,
+        "execution_accuracy": 0.0,
+        "exact_match": 0.0,
+        "r_ves": 0.0,
+        "schema_table_recall": 0.0,
+        "p50_latency_ms": 28.50319449999006,
+        "p95_latency_ms": 34.380676849923475,
+        "throughput_qps": 34.209571744928994,
+        "abstention_rate": 1.0,
+        "selective_execution_accuracy": 0.0,
+        "verifier_auroc": null,
+        "by_difficulty": {
+          "unknown": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "by_source": {
+          "spider_dev": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "resource_stats": {
+          "ram_rss_mb": 630.4,
+          "cpu_percent": 23.6,
+          "ram_available_mb": 7068.3,
+          "ram_percent": 29.1,
+          "disk_free_gb": 4.46
+        },
+        "unsupported_reasons": {
+          "Low verifier confidence or failed execution.": 4,
+          "Ambiguous top candidates with insufficient margin.": 4
+        },
+        "confidence_metrics": {
+          "brier": 0.20898316374999998,
+          "ece": 0.3697375,
+          "risk_coverage": [
+            {
+              "threshold": 0.7079,
+              "coverage": 0.125,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.7029,
+              "coverage": 0.25,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.5867,
+              "coverage": 0.375,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.4693,
+              "coverage": 0.5,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.3145,
+              "coverage": 0.625,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.1029,
+              "coverage": 0.75,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.0374,
+              "coverage": 0.875,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.0363,
+              "coverage": 1.0,
+              "risk": 1.0
+            }
+          ],
+          "examples": 8
+        }
+      }
+    },
+    "v2": {
+      "val": {
+        "dataset_name": "val_no_evidence",
+        "total_examples": 8,
+        "executable_rate": 0.0,
+        "execution_accuracy": 0.0,
+        "exact_match": 0.0,
+        "r_ves": 0.0,
+        "schema_table_recall": 0.0,
+        "p50_latency_ms": 7226.982431999886,
+        "p95_latency_ms": 7805.692772300005,
+        "throughput_qps": 0.1360151827023859,
+        "abstention_rate": 1.0,
+        "selective_execution_accuracy": 0.0,
+        "verifier_auroc": null,
+        "by_difficulty": {
+          "unknown": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "by_source": {
+          "spider_train": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "resource_stats": {
+          "ram_rss_mb": 530.5,
+          "cpu_percent": 10.7,
+          "ram_available_mb": 7589.9,
+          "ram_percent": 23.9,
+          "disk_free_gb": 4.46
+        },
+        "unsupported_reasons": {
+          "no_valid_v2_candidate": 8
+        },
+        "confidence_metrics": {}
+      },
+      "test": {
+        "dataset_name": "test_no_evidence",
+        "total_examples": 8,
+        "executable_rate": 0.0,
+        "execution_accuracy": 0.0,
+        "exact_match": 0.0,
+        "r_ves": 0.0,
+        "schema_table_recall": 0.0,
+        "p50_latency_ms": 7578.023177999967,
+        "p95_latency_ms": 8028.223842149919,
+        "throughput_qps": 0.13377462329497225,
+        "abstention_rate": 1.0,
+        "selective_execution_accuracy": 0.0,
+        "verifier_auroc": null,
+        "by_difficulty": {
+          "unknown": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "by_source": {
+          "spider_dev": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "resource_stats": {
+          "ram_rss_mb": 532.5,
+          "cpu_percent": 12.7,
+          "ram_available_mb": 7570.6,
+          "ram_percent": 24.0,
+          "disk_free_gb": 4.46
+        },
+        "unsupported_reasons": {
+          "no_valid_v2_candidate": 8
+        },
+        "confidence_metrics": {}
+      }
+    },
+    "conditions": "same 8 validation and 8 test records; one training epoch; compact pretrained bert-tiny; no oracle evidence; no injected row limit; all abstentions retained"
   }
 }

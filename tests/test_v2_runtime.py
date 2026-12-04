@@ -43,3 +43,11 @@ def test_recursion_timeout_and_row_resource_bounds(tmp_path):
     sql='WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10) SELECT x FROM n'
     ok,_,_,reason=bounded_execute(path,sql,max_rows=5)
     assert not ok and reason=='result_resource_bound'
+
+
+def test_infeasible_risk_policy_abstains_before_expensive_decoding(tmp_path,monkeypatch):
+    model,tok,bundle,*_=tiny_model(tmp_path)
+    model.trained_updates+=1;model.verifier_updates+=1;model.calibrated.fill_(True)
+    engine=V2Engine(model,tok);engine.register_schema(bundle)
+    monkeypatch.setattr(model,'encode',lambda *a,**k:pytest.fail('No decoding when policy rejects every answer'))
+    assert engine.answer('tiny','show names')['reason']=='calibrated_policy_no_answers'

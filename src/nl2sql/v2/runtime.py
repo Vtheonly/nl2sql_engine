@@ -57,6 +57,9 @@ class V2Engine:
         if not self.model.trained_updates.item(): return finish('v2_parser_untrained')
         if not self.model.verifier_updates.item(): return finish('v2_verifier_untrained')
         if not self.model.calibrated.item(): return finish('v2_confidence_uncalibrated')
+        if float(self.model.threshold) >= 1.:
+            result['confidence_calibrated']=True
+            return finish('calibrated_policy_no_answers')
         bundle,path,values,allowed_tables,allowed_columns=self.registry[db_id]
         text=question+('\n'+evidence if evidence else '')
         try:

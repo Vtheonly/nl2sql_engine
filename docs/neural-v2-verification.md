@@ -6,7 +6,7 @@ or recursive SQL has been learned on held-out databases.
 
 ## Local regression and structural tests
 
-- 338 tests passed locally (Python 3.12, CPU PyTorch 2.6.0, Transformers 4.57.3,
+- 339 tests passed locally (Python 3.12, CPU PyTorch 2.6.0, Transformers 4.57.3,
   SQLGlot 30.38.0). Three dependency deprecation warnings; no failures.
 - Independent SQLite result oracles cover self-joins, nested and correlated
   subqueries, grouping/HAVING, multiple CTEs, recursive CTEs, UNION, windows,
@@ -60,9 +60,36 @@ reused throughout fixes; V2 labels occupied separate namespaces.
 - Observed sampled process RSS approximately **634 MB** during parser training;
   this is sampled telemetry, not a certified peak-memory measurement.
 
-Final held-out predictions and equal-sample V1 comparison are recorded in the
-follow-up results below when completed. No accuracy improvement is implied by
-successful training or passing tests.
+## Equal-sample held-out smoke comparison
+
+Both V1 and V2 were trained for one epoch with the same compact pretrained encoder
+and evaluated on the same 8 internal-validation and 8 Spider-development records,
+without oracle evidence or injected LIMITs. Unsupported/abstained cases remain in
+the denominator.
+
+| Model | Validation execution accuracy | Test execution accuracy | Abstention |
+|---|---:|---:|---:|
+| V1 | 0/8 (0%) | 0/8 (0%) | 100% on both splits |
+| V2 | 0/8 (0%) | 0/8 (0%) | 100% on both splits |
+
+The new parser produced no valid held-out candidate in this minimal run. There is
+**no measured quality improvement**. This is why V2 remains experimental and the
+existing serving entry point has not been promoted. Full training and evaluation
+are required before claiming useful NL2SQL accuracy. Raw measurements are in
+`docs/verification/neural-v2-cpu.json`.
+
+The runtime now returns immediately when calibration finds no feasible answering
+policy, avoiding unnecessary decoding. The recorded V2 timing (roughly 7.2–7.6s
+median) precedes that short-circuit and describes attempted raw candidate search.
+
+## GitHub Actions
+
+The implementation passed both Python 3.10 and Python 3.12 jobs, including the
+full regression suite and actual 160-step neural optimization/SQL-execution check:
+https://github.com/Vtheonly/nl2sql_engine/actions/runs/47448551879
+
+A subsequent focused regression covers the no-feasible-policy short-circuit.
+The final follow-up commit also runs the same two-version CI matrix.
 
 ## Environment and remaining gates
 

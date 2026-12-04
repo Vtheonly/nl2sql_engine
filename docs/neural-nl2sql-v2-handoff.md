@@ -47,3 +47,15 @@ Reuse BIRD/Spider raw SQL/questions and preserved records. Build canonical AST/a
 
 ## Immediate Codex kickoff
 Read this handoff, inspect the branch/CI, repair outstanding storage issues and implement the architecture above in the actual code, not just a proposal. Keep the currently running Colab job and HF artifacts intact. Prioritize reusable implementation, measurable evidence and safe incremental migration.
+
+
+## Implemented continuation (2026-12-05)
+
+Experimental code, stage controls, API, persistence recovery and CPU evidence are
+on `work/neural-compositional-v2`. Read [the task registry](neural-v2-tasks.md),
+[usage](neural-v2-usage.md) and [measured verification](neural-v2-verification.md)
+before continuing. All nine responsibilities have shared trainable paths, but
+learned complex/recursive generalization is not established. The one-epoch real
+Spider smoke returned 0/8 on both validation and test, with 100% abstention, as did
+the equal-sample V1 baseline. Do not promote V2 or equate compiler coverage with
+model accuracy. T4 and live private-Hub verification remain open.
