@@ -87,3 +87,35 @@ def test_token_not_serialized():
     cfg = HubConfig(token="example-secret")
     assert "example-secret" not in cfg.model_dump_json()
     assert "example-secret" not in repr(cfg)
+
+
+def test_batch_encoding_cache_safe_roundtrip(tmp_path):
+    import torch
+    from transformers import BatchEncoding
+    from nl2sql.datasets.tokenized import plain_inputs, MergeInputs
+
+    first = {"q": BatchEncoding({"input_ids": torch.tensor([[1, 2]]),
+                                 "attention_mask": torch.tensor([[1, 1]])})}
+    second = {"q": BatchEncoding({"input_ids": torch.tensor([[3]]),
+                                  "attention_mask": torch.tensor([[1]])})}
+    path = tmp_path / "inputs.pt"
+    torch.save([plain_inputs(first), plain_inputs(second)], path)
+    items = torch.load(path, weights_only=True)
+    assert MergeInputs(0)(items)["q"]["input_ids"].tolist() == [[1, 2], [3, 0]]
+    assert MergeInputs(0, "left")(items)["q"]["attention_mask"].tolist() == [[1, 1], [0, 1]]
+
+
+def test_transient_upload_retry(monkeypatch):
+    from nl2sql.artifacts import store as module
+    calls = []
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
+    store = HubStore(HubConfig(retries=3), api=object())
+
+    def operation():
+        calls.append(1)
+        if len(calls) < 3:
+            raise OSError("connection interrupted")
+        return "ok"
+
+    assert store.retry("test upload", operation) == "ok"
+    assert len(calls) == 3

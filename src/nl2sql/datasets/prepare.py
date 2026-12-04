@@ -419,7 +419,11 @@ class LinkerDataset(Dataset):
         self.records = records
         self.caches = caches
         self.perturb_prob = perturb_prob
-        self.rng = random.Random(seed)
+        self.seed = seed
+        self.epoch = 0
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = epoch
 
     def __len__(self) -> int:
         return len(self.records)
@@ -427,8 +431,9 @@ class LinkerDataset(Dataset):
     def __getitem__(self, idx: int) -> dict[str, Any]:
         rec = self.records[idx]
         bundle, v_index = self.caches[rec.db_id]
-        if self.perturb_prob > 0 and self.rng.random() < self.perturb_prob:
-            bundle, _ = perturb_schema_bundle(bundle, rec.sql, self.rng)
+        rng = random.Random(f"{self.seed}:{self.epoch}:{idx}")
+        if self.perturb_prob > 0 and rng.random() < self.perturb_prob:
+            bundle, _ = perturb_schema_bundle(bundle, rec.sql, rng)
         # Hits precomputed once in prepare_records(); probe only as a legacy fallback
         # for records constructed ad hoc (tests, external callers).
         val_hits = rec.value_matches or v_index.probe(rec.question, top_k=5)

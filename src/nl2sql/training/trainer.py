@@ -261,6 +261,8 @@ class NL2SQLTrainer:
             loader_gen = getattr(train_loader, "generator", None)
             if loader_gen is not None:
                 loader_gen.manual_seed(self.cfg.seed + epoch)
+            if hasattr(train_loader.dataset, "set_epoch"):
+                train_loader.dataset.set_epoch(epoch)
             skip = resume_skip_batches if epoch == start_epoch else 0
             epoch_iter = itertools.islice(iter(train_loader), skip, None)
 

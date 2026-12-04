@@ -39,7 +39,7 @@ def create_pipeline(settings, config_file="configs/default_train.yaml"):
         device = "cuda" if torch.cuda.is_available() and mode == "full" else "cpu"
     precision = ("bf16" if device == "cuda" and torch.cuda.is_bf16_supported() else "no")
     run_name = settings.get("run_name", "structured_v2")
-    if Path(run_name).name != run_name:
+    if not run_name or run_name in (".", "..") or Path(run_name).name != run_name or "\\" in run_name:
         raise ValueError("run_name must be a directory name")
     overrides = {
         "work_dir": str(root), "seed": settings.get("seed", 42),
@@ -74,8 +74,11 @@ def create_pipeline(settings, config_file="configs/default_train.yaml"):
     # schema caches whose database contents are unchanged.
     if settings.get("resolve_sources", True):
         api = HfApi(token=cfg.hub.token or os.environ.get("HF_TOKEN"))
-        repos = (["birdsql/bird23-train-filtered", "birdsql/bird_sql_dev_20251106", "birdsql/bird_mini_dev"]
-                 if cfg.data.use_bird else ["xlangai/spider"])
+        repos = []
+        if cfg.data.use_bird:
+            repos.extend(["birdsql/bird23-train-filtered", "birdsql/bird_sql_dev_20251106", "birdsql/bird_mini_dev"])
+        if cfg.data.use_spider:
+            repos.append("xlangai/spider")
         for repo in repos:
             revision = cfg.data.dataset_revisions.get(repo, cfg.data.dataset_revision)
             cfg.data.dataset_revisions[repo] = api.dataset_info(repo, revision=revision).sha

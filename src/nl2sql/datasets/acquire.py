@@ -310,7 +310,11 @@ def acquire_all_datasets(cfg: DataConfig, artifact_cache=None) -> DatasetAcquisi
             available = set(list_repo_files(cfg.spider_db_repo_id, repo_type="dataset", revision=cfg.spider_db_revision))
             def select(rows, count_dbs):
                 ids = sorted({r["db_id"] for r in rows if f"database/{r['db_id']}/{r['db_id']}.sqlite" in available})[:count_dbs]
-                return [r for db in ids for r in rows if r["db_id"] == db][:max(cfg.max_samples_per_split * 4, count_dbs)]
+                buckets = [[r for r in rows if r["db_id"] == db] for db in ids]
+                # Round-robin rather than letting the first database fill the quota.
+                from itertools import zip_longest
+                selected = [r for group in zip_longest(*buckets) for r in group if r is not None]
+                return selected[:max(cfg.max_samples_per_split * 4, count_dbs)]
             sp_train_rows, sp_dev_rows = select(sp_train_rows, 4), select(sp_dev_rows, 2)
             if not sp_train_rows or not sp_dev_rows:
                 raise DatasetIntegrityError("Pinned Spider database mirror does not cover the selected rows")
