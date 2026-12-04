@@ -97,6 +97,8 @@ class HubConfig(BaseModel):
     persist_raw: bool = False
     cache_enabled: bool = True
     run_name: str = "structured_v2"
+    min_commit_interval_sec: float = Field(default=30, ge=0, le=60)
+    sync_state_dir: Optional[Path] = None
 
 
 class EngineConfig(BaseModel):

@@ -12,6 +12,8 @@ import os
 import shutil
 import tempfile
 import time
+import re
+from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -74,6 +76,31 @@ class HubStore:
         self.repo_id = cfg.repo_id
         self.repo_type = cfg.repo_type
         self._info = None
+        self.commit_count = 0
+        self._next_commit = 0.0
+        self._state_path = (Path(cfg.sync_state_dir) / "quota.json"
+                            if getattr(cfg, "sync_state_dir", None) else None)
+        if self._state_path and self._state_path.exists():
+            try:
+                self._next_commit = float(json.loads(self._state_path.read_text())[self.repo_id])
+            except (ValueError, KeyError, OSError):
+                pass
+
+    def _cooldown(self, until):
+        self._next_commit = until
+        if self._state_path:
+            atomic_json(self._state_path, {self.repo_id: until})
+
+    def _commit(self, fn):
+        delay = self._next_commit - time.time()
+        if delay > 60:
+            raise OSError(f"Hub commit quota cooling down for {delay:.0f}s; local artifacts retained")
+        if delay > 0:
+            time.sleep(delay)
+        result = self.retry("Commit artifacts", fn)
+        self.commit_count += 1
+        self._cooldown(time.time() + getattr(self.cfg, "min_commit_interval_sec", 0))
+        return result
 
     def retry(self, label, fn):
         for attempt in range(self.cfg.retries):
@@ -91,12 +118,23 @@ class HubStore:
                 if status == 429:
                     headers = getattr(exc.response, "headers", {})
                     try:
-                        delay = max(delay, float(headers.get("Retry-After", "nan")))
-                        if not headers.get("Retry-After"):
-                            raise ValueError("No Retry-After")
+                        retry = headers.get("Retry-After")
+                        if retry:
+                            try:
+                                wait = float(retry)
+                            except ValueError:
+                                wait = parsedate_to_datetime(retry).timestamp() - time.time()
+                        else:
+                            reset = re.search(r"(?:^|[;,\s])t=(\d+)", headers.get("RateLimit", ""))
+                            if not reset:
+                                raise ValueError("No quota reset metadata")
+                            wait = float(reset.group(1))
+                        delay = max(delay, wait)
                     except (ValueError, TypeError):
+                        self._cooldown(time.time() + 3600)
                         logger.warning("Hub rate limit reached; local artifacts retained. Retry after quota resets.")
                         raise
+                    self._cooldown(time.time() + delay)
                     if delay > 60:
                         logger.warning("Hub rate limit reached (retry after %.0fs); local artifacts retained.", delay)
                         raise
@@ -122,7 +160,7 @@ class HubStore:
         # An actual write + read-back verifies scoped write permissions, including
         # tokens whose whoami succeeds but which cannot write the chosen repo.
         probe = b'{"format": 1, "storage": "nl2sql"}\n'
-        self.retry("Verify write permission", lambda: self.api.upload_file(
+        self._commit(lambda: self.api.upload_file(
             repo_id=self.repo_id, repo_type=self.repo_type,
             path_in_repo="metadata/storage.json", path_or_fileobj=probe,
             commit_message="Verify NL2SQL persistent storage"))
@@ -223,6 +261,7 @@ class HubStore:
 
     def publish_many(self, entries):
         """Commit a batch of independent artifacts atomically; retain v1 manifests."""
+        self.refresh()
         operations = []
         manifests = []
         seen = set()
@@ -254,9 +293,21 @@ class HubStore:
         if not operations:
             return None
         logger.info("Uploading %d artifacts in one Hub commit (%d operations)", len(manifests), len(operations))
-        commit = self.retry("Sync artifact batch", lambda: self.api.create_commit(
-            repo_id=self.repo_id, repo_type=self.repo_type, operations=operations,
-            commit_message=f"Sync {len(manifests)} NL2SQL artifacts"))
+        parent = self._info.sha
+        try:
+            commit = self._commit(lambda: self.api.create_commit(
+                repo_id=self.repo_id, repo_type=self.repo_type, operations=operations,
+                parent_commit=parent,
+                commit_message=f"Sync {len(manifests)} NL2SQL artifacts"))
+        except (OSError, HfHubHTTPError):
+            # A connection can disappear AFTER the server accepted the commit.
+            # Inspect the resulting manifests instead of overwriting a newer head.
+            self.refresh()
+            if not all(self.manifest(ns, key) == value for ns, key, value in manifests):
+                raise
+            commit = type("RecoveredCommit", (), {"commit_url":
+                f"https://huggingface.co/{'datasets/' if self.repo_type == 'dataset' else ''}{self.repo_id}/commit/{self._info.sha}"})()
+            self._cooldown(time.time() + getattr(self.cfg, "min_commit_interval_sec", 0))
         self.refresh()
         remote = {f.rfilename: f for f in self._info.siblings}
         for namespace, key, manifest in manifests:

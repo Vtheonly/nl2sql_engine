@@ -39,6 +39,8 @@ class NL2SQLPipeline:
         run_dir = Path(cfg.training.output_dir)
         run_dir.mkdir(parents=True, exist_ok=True)
         save_config(cfg, run_dir / "config_snapshot.yaml")
+        if cfg.hub.sync_state_dir is None:
+            cfg.hub.sync_state_dir = Path(cfg.work_dir) / "hub-sync"
         self.store = store or (HubStore(cfg.hub).initialize() if cfg.hub.enabled else None)
         self.cache = ArtifactCache(Path(cfg.work_dir) / "cache", self.store, batch_size=16)
         self._stage_keys = {}
