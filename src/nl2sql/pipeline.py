@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Optional, Callable
 
 from nl2sql.artifacts.hub import HubArtifactManager
-from nl2sql.artifacts.store import HubStore, fingerprint, code_versions, dependency_versions, inventory, atomic_json
+from nl2sql.artifacts.store import HubStore, fingerprint, code_versions, dependency_versions, inventory, atomic_json, digest
 from nl2sql.artifacts.cache import ArtifactCache, record_key
 from nl2sql.config import EngineConfig, load_config, save_config
 from nl2sql.datasets.acquire import DatasetAcquisitionResult, acquire_all_datasets
@@ -18,6 +18,7 @@ from nl2sql.db.value_index import ValueIndex
 from nl2sql.engine import NL2SQLEngine
 from nl2sql.evaluation.evaluator import EvalMetrics, NL2SQLEvaluator
 from nl2sql.training.trainer import NL2SQLTrainer
+from nl2sql.training.checkpoint import CheckpointManager
 from nl2sql.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -100,10 +101,14 @@ class NL2SQLPipeline:
             "embedder": ["embedder_model_id"],
             "linker": ["linker_model_id", "linker_max_length", "linker_recall_pos_weight"],
             "parser": ["parser_max_plans"],
-            "verifier": list(self.cfg.models.model_fields),
+            "verifier": list(type(self.cfg.models).model_fields),
         }[stage]
         model_cfg = {k: getattr(self.cfg.models, k) for k in fields}
         tcfg = self.cfg.training.model_dump(mode="json", exclude={"output_dir", "stage", "resume_from", "log_every_steps", "num_workers", "keep_last_k_checkpoints", "save_every_steps"})
+        model_files = {k: inventory(Path(v)) for k, v in model_cfg.items()
+                       if k.endswith("_model_id") and Path(v).is_dir()}
+        relevant = {r.db_id for r in self.train_records + self.val_records}
+        schemas = {db: bundle.model_dump(mode="json") for db, (bundle, _) in self.caches.items() if db in relevant}
         upstream = {}
         if stage == "verifier":
             upstream = {st: inventory(Path(self.cfg.training.output_dir) / "artifacts" / st)
@@ -112,7 +117,7 @@ class NL2SQLPipeline:
                            model_cfg, tcfg, self.cfg.seed, self.cfg.data.schema_perturbation_prob,
                            code_versions("training/trainer.py", "training/checkpoint.py",
                                          "models/structured_parser.py", "compiler/query_plan.py"),
-                           dependency_versions(), upstream)
+                           dependency_versions(), upstream, model_files, schemas)
 
     def _sync_stage(self, stage):
         if self.store is None:
@@ -153,25 +158,63 @@ class NL2SQLPipeline:
             self._stage_keys[st] = key
             done = run / "completed" / f"{st}.json"
             identity = run / "identities" / f"{st}.json"
-            if identity.exists() and json.loads(identity.read_text()).get("key") != key:
-                # Keep incompatible bytes out of automatic resume. Remote artifacts
-                # remain available under their original component fingerprint.
+            def read_json(path):
+                try:
+                    return json.loads(path.read_text())
+                except (OSError, ValueError):
+                    return {}
+
+            def completion(root):
+                saved = read_json(root / "completed" / f"{st}.json")
+                files = inventory(root / "artifacts" / st)
+                return saved if (isinstance(saved, dict) and files and
+                                 saved.get("key") == key and saved.get("files") == files
+                                 and isinstance(saved.get("result"), dict)) else None
+
+            def rank(root):
+                if completion(root):
+                    return (2, 0, 0)
+                mgr = CheckpointManager(root)
+                checkpoint = mgr.resolve_resume_path(st, "auto")
+                if checkpoint is None:
+                    return (0, 0, 0)
+                meta = read_json(checkpoint / "meta.json")
+                return (1, int(meta.get("global_step", 0)), int(meta.get("epoch", 0)))
+
+            def clear_stage():
                 for rel in (f"artifacts/{st}", f"checkpoints/{st}"):
                     shutil.rmtree(run / rel, ignore_errors=True)
                 done.unlink(missing_ok=True)
+                (run / "metrics" / f"{st}.jsonl").unlink(missing_ok=True)
+
+            local_identity = read_json(identity)
+            if (not self.cfg.training.resume_from or
+                    not isinstance(local_identity, dict) or local_identity.get("key") != key):
+                clear_stage()
             if self.store and self.cfg.training.resume_from:
                 with tempfile.TemporaryDirectory() as tmp:
                     restored = Path(tmp) / "state"
                     if self.store.restore("training/stages", key, restored):
-                        shutil.copytree(restored, run, dirs_exist_ok=True)
+                        if rank(restored) > rank(run):
+                            clear_stage()
+                            # Restore only this component, not the current configuration snapshot.
+                            for rel in (f"artifacts/{st}", f"checkpoints/{st}"):
+                                if (restored / rel).is_dir():
+                                    shutil.copytree(restored / rel, run / rel)
+                            for rel in (f"completed/{st}.json", f"metrics/{st}.jsonl"):
+                                if (restored / rel).is_file():
+                                    (run / rel).parent.mkdir(parents=True, exist_ok=True)
+                                    shutil.copyfile(restored / rel, run / rel)
+                        else:
+                            logger.info("Keeping compatible local state for %s", st)
             atomic_json(identity, {"key": key})
-            if done.exists() and self.cfg.training.resume_from:
-                saved = json.loads(done.read_text())
-                if saved.get("key") == key and saved.get("files") == inventory(run / "artifacts" / st):
-                    results[st] = saved["result"]
-                    results[st]["artifact_dir"] = str(run / "artifacts" / st)
-                    logger.info("Skipped because already completed: %s", st)
-                    continue
+            saved = completion(run) if self.cfg.training.resume_from else None
+            if saved:
+                results[st] = saved["result"]
+                results[st]["artifact_dir"] = str(run / "artifacts" / st)
+                self._sync_stage(st)
+                logger.info("Skipped because already completed: %s", st)
+                continue
             if st == "embedder":
                 results[st] = trainer.train_embedder(self.train_records, self.val_records, self.caches)
             elif st == "linker":
@@ -204,7 +247,9 @@ class NL2SQLPipeline:
         if max_samples is not None:
             records = records[:max_samples]
 
-        eval_key = fingerprint(split, use_oracle_evidence, record_key(records),
+        db_paths = {r.db_id: r.db_path for r in records}
+        db_contents = {db: digest(path) for db, path in db_paths.items()}
+        eval_key = fingerprint(split, use_oracle_evidence, record_key(records), db_contents,
                                inventory(Path(self.cfg.training.output_dir) / "artifacts"),
                                self.cfg.models.model_dump(), code_versions("engine.py", "evaluation/evaluator.py"),
                                dependency_versions())
@@ -219,7 +264,11 @@ class NL2SQLPipeline:
                 for rec in records:
                     prediction_observer(rec, predictions[rec.id])
             logger.info("Evaluation already completed: %s", split)
-            return EvalMetrics.model_validate_json(report.read_text())
+            metrics = EvalMetrics.model_validate_json(report.read_text())
+            eval_dir = Path(self.cfg.training.output_dir) / "eval"
+            eval_dir.mkdir(parents=True, exist_ok=True)
+            (eval_dir / f"{metrics.dataset_name}.json").write_text(metrics.model_dump_json(indent=2), encoding="utf-8")
+            return metrics
         art_dir = Path(self.cfg.training.output_dir) / "artifacts"
         engine = NL2SQLEngine(self.cfg, artifacts_dir=art_dir, device=self.cfg.training.device)
         for db_id, (bundle, v_idx) in self.caches.items():

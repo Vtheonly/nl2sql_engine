@@ -1,4 +1,4 @@
-name: Train on Colab GPU
+name: Train on Colab GPU with private HF persistence
 
 on:
   workflow_dispatch:
@@ -8,10 +8,6 @@ on:
         type: choice
         options: ['1', '3', '5']
         default: '5'
-      upload_checkpoints:
-        description: Upload model and checkpoint archive to this public repository's Actions artifacts
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -22,7 +18,6 @@ concurrency:
 
 jobs:
   train:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
@@ -34,15 +29,11 @@ jobs:
       - name: Authenticate and install Colab CLI
         env:
           COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
-          SAVE_CHECKPOINTS: ${{ inputs.upload_checkpoints }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -z "$COLAB_ADC_JSON" ]; then
-            echo "::error::Set the COLAB_ADC_JSON Actions secret before starting training."
-            exit 1
-          fi
-          if [ "$SAVE_CHECKPOINTS" != true ]; then
-            echo "::error::Select upload_checkpoints to preserve training output. Artifacts in this public repository can be downloaded by other signed-in GitHub users."
+          if [ -z "$COLAB_ADC_JSON" ] || [ -z "$HF_TOKEN" ]; then
+            echo "::error::Set COLAB_ADC_JSON and HF_TOKEN Actions secrets before training."
             exit 1
           fi
           umask 077
@@ -53,37 +44,15 @@ jobs:
       - name: Provision T4 GPU
         id: provision
         run: colab --auth=adc new -s "$COLAB_SESSION" --gpu T4
-      - name: Verify GPU and train all four stages over SSH
+      - name: Verify GPU and train with private Hub storage over SSH
         timeout-minutes: 300
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           set -euo pipefail
-          colab --auth=adc ssh -s "$COLAB_SESSION" -- "nvidia-smi && git clone https://github.com/Vtheonly/nl2sql_engine.git /content/nl2sql_engine && cd /content/nl2sql_engine && git checkout --detach ${GITHUB_SHA} && python -m pip install -e . && python -u scripts/train_colab.py --epochs ${EPOCHS}"
-      - name: Collect evaluation reports
-        if: always() && steps.provision.outcome == 'success'
-        run: |
-          colab --auth=adc ssh -s "$COLAB_SESSION" -- 'cd /content/nl2sql_engine && if [ -d workspace/runs/colab-structured/eval ]; then tar -czf /tmp/nl2sql-eval.tar.gz -C workspace/runs/colab-structured eval; fi'
-          colab --auth=adc download -s "$COLAB_SESSION" /tmp/nl2sql-eval.tar.gz ./nl2sql-eval.tar.gz
-        continue-on-error: true
-      - name: Upload evaluation reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: colab-evaluation
-          path: nl2sql-eval.tar.gz
-          if-no-files-found: ignore
-      - name: Collect optional checkpoint archive
-        if: always() && steps.provision.outcome == 'success' && inputs.upload_checkpoints
-        run: |
-          colab --auth=adc ssh -s "$COLAB_SESSION" -- 'cd /content/nl2sql_engine && tar -czf /tmp/nl2sql-run.tar.gz -C workspace/runs colab-structured'
-          colab --auth=adc download -s "$COLAB_SESSION" /tmp/nl2sql-run.tar.gz ./nl2sql-run.tar.gz
-      - name: Upload optional checkpoint archive
-        if: always() && inputs.upload_checkpoints
-        uses: actions/upload-artifact@v4
-        with:
-          name: colab-training-checkpoints
-          path: nl2sql-run.tar.gz
-          retention-days: 3
-          if-no-files-found: ignore
+          # Pass the credential over SSH stdin, never in a command argument or output.
+          # Fail closed if the CLI cannot forward stdin to the remote process.
+          printf '%s\n' "$HF_TOKEN" | colab --auth=adc ssh -s "$COLAB_SESSION" -- "IFS= read -r HF_TOKEN && test -n \"\$HF_TOKEN\" && export HF_TOKEN && nvidia-smi && git clone https://github.com/Vtheonly/nl2sql_engine.git /content/nl2sql_engine && cd /content/nl2sql_engine && git checkout --detach ${GITHUB_SHA} && python -m pip install -e . && python -u scripts/train_colab.py --epochs ${EPOCHS}"
       - name: Release Colab GPU and remove credential file
         if: always()
         run: |

@@ -87,3 +87,10 @@ parser, verifier, and late fusion; no generative NL-to-SQL model was introduced.
 - Added offline fault-injection tests for interrupted builds, failed uploads, malformed manifests and checksums.
 - Cache builds now use clean staging directories and publish before marking completion.
 - Live private Hub round-trip and full GPU training remain acceptance gates; do not treat an offline suite as proof of either.
+
+Further fixes: safe tensor-cache serialization (no arbitrary tokenizer-object unpickling),
+round-robin CPU-debug database selection, deterministic per-example schema perturbation,
+cache identity incorporating schema/model contents, and checkpoint selection that preserves
+newer compatible local state rather than replacing it with an older remote snapshot.
+The Colab SSH workflow requires both COLAB_ADC_JSON and HF_TOKEN Actions secrets;
+no training checkpoint archives are uploaded to the public GitHub repository.
