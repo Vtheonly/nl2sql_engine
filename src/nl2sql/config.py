@@ -22,6 +22,12 @@ class DataConfig(BaseModel):
     # amounts) stay out of the literal-grounding index.
     low_cardinality_max_distinct: int = Field(default=100, ge=2, le=1000)
     timeout_sec: int = Field(default=120, ge=10)
+    dataset_revision: str = "main"
+    dataset_revisions: dict[str, str] = Field(default_factory=dict)
+    spider_db_repo_id: str = "prem-research/spider"
+    spider_db_revision: str = "2abe051bece3132d964271f79dc8589a84e63d06"
+    max_samples_per_split: Optional[int] = Field(default=None, ge=1)
+    preprocessing_shard_size: int = Field(default=128, ge=1)
 
 
 class ModelConfig(BaseModel):
@@ -72,6 +78,8 @@ class TrainingConfig(BaseModel):
     # Cut activation memory for long-context encoders (ModernBERT at 4096 tokens on
     # free-tier GPUs) at the cost of a recompute pass.
     gradient_checkpointing: bool = False
+    log_every_steps: int = Field(default=10, ge=1)
+    precompute_inputs: bool = True
 
 
 class HubConfig(BaseModel):
@@ -83,6 +91,12 @@ class HubConfig(BaseModel):
     push_checkpoints: bool = False
     push_final_models: bool = True
     push_eval_reports: bool = True
+    repo_type: Literal["model", "dataset"] = "dataset"
+    retries: int = Field(default=4, ge=1, le=10)
+    sync_every_checkpoints: int = Field(default=1, ge=1)
+    persist_raw: bool = False
+    cache_enabled: bool = True
+    run_name: str = "structured_v2"
 
 
 class EngineConfig(BaseModel):
@@ -111,3 +125,4 @@ def save_config(cfg: EngineConfig, path: str | Path) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(yaml.safe_dump(cfg.model_dump(mode="json"), sort_keys=False), encoding="utf-8")
     return out
+

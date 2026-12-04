@@ -10,6 +10,8 @@ import sqlglot
 from sqlglot import exp
 from pydantic import BaseModel, Field
 from torch.utils.data import Dataset
+from tqdm.auto import tqdm
+from nl2sql.artifacts.store import fingerprint, code_versions, dependency_versions, digest
 
 from nl2sql.db.introspect import (
     SchemaBundle,
@@ -110,10 +112,24 @@ def build_db_caches(
     cache_dir: Path,
     column_meanings: Optional[dict[str, str]] = None,
     max_distinct_per_col: int = 10000,
+    artifact_cache=None,
 ) -> dict[str, tuple[SchemaBundle, ValueIndex]]:
+    if artifact_cache is not None:
+        result = {}
+        versions = code_versions("datasets/prepare.py", "db/introspect.py", "db/value_index.py")
+        for db_id, path in tqdm(sorted(db_paths.items()), desc="Schema/value caches", unit="DB"):
+            logger.info("Fingerprint database: %s (%.2f MB)", db_id, path.stat().st_size / 1e6)
+            key = fingerprint(db_id, digest(path), column_meanings, max_distinct_per_col,
+                              versions, dependency_versions())
+            def build(folder):
+                build_db_caches({db_id: path}, folder, column_meanings, max_distinct_per_col)
+            folder = artifact_cache.get("preprocessing/schemas", key, build) / db_id
+            result[db_id] = (SchemaBundle.load(folder / "schema_bundle.json"),
+                             ValueIndex(folder / "value_index.sqlite"))
+        return result
     cache_dir.mkdir(parents=True, exist_ok=True)
     caches: dict[str, tuple[SchemaBundle, ValueIndex]] = {}
-    for db_id, sqlite_path in sorted(db_paths.items()):
+    for db_id, sqlite_path in tqdm(sorted(db_paths.items()), desc="Inspect/index databases", unit="DB"):
         # A missing SQLite file must fail loudly: SQLAlchemy would otherwise silently
         # create an EMPTY database and yield a zero-table schema bundle downstream.
         if not sqlite_path.exists():
@@ -157,6 +173,9 @@ def prepare_records(
     val_ratio_by_db: float = 0.15,
     seed: int = 42,
     max_distinct_per_col: int = 10000,
+    artifact_cache=None,
+    shard_size: int = 128,
+    max_samples_per_split: Optional[int] = None,
 ) -> tuple[list[ExampleRecord], list[ExampleRecord], list[ExampleRecord], dict[str, tuple[SchemaBundle, ValueIndex]]]:
     """Load datasets, build persistent per-DB SchemaBundles + ValueIndexes, split train/val by db_id."""
     col_meanings: dict[str, str] = {}
@@ -200,6 +219,7 @@ def prepare_records(
         cache_dir=cache_dir,
         column_meanings=col_meanings,
         max_distinct_per_col=max_distinct_per_col,
+        artifact_cache=artifact_cache,
     )
 
     train_db_ids = sorted({row["db_id"] for row, _ in raw_train_items})
@@ -210,7 +230,7 @@ def prepare_records(
 
     def _to_records(items: list[tuple[dict, Path]]) -> list[ExampleRecord]:
         out: list[ExampleRecord] = []
-        for row, db_p in items:
+        for row, db_p in tqdm(items, desc="SQL labels/value features", unit="sample"):
             bundle, v_idx = caches[row["db_id"]]
             g_tbls, g_cols = extract_gold_schema_targets(row["sql"], bundle)
             # Precompute FTS5 value hits once: they only depend on (question, db),
@@ -245,10 +265,34 @@ def prepare_records(
             )
         return kept
 
-    full_train = _to_records(raw_train_items)
+    def convert(items):
+        if artifact_cache is None:
+            return _to_records(items)
+        result = []
+        schema_keys = {db: fingerprint(bundle.model_dump(mode="json"), digest(v.path))
+                       for db, (bundle, v) in caches.items()}
+        for start in range(0, len(items), shard_size):
+            chunk = items[start:start + shard_size]
+            key = fingerprint([row for row, _ in chunk], schema_keys,
+                              code_versions("datasets/prepare.py"), dependency_versions())
+            def build(folder):
+                records = _to_records(chunk)
+                (folder / "records.jsonl").write_text(
+                    "".join(r.model_dump_json() + "\n" for r in records), encoding="utf-8")
+            folder = artifact_cache.get("datasets/processed", key, build)
+            records = [ExampleRecord.model_validate_json(line)
+                       for line in (folder / "records.jsonl").read_text().splitlines()]
+            for rec in records:
+                rec.db_path = all_db_paths[rec.db_id]
+            result.extend(records)
+        return result
+
+    full_train = convert(raw_train_items)
     train_split = _drop_unlinkable([r for r in full_train if r.db_id not in val_db_set], "train")
     val_split = _drop_unlinkable([r for r in full_train if r.db_id in val_db_set], "val")
-    test_split = _to_records(raw_test_items)
+    test_split = convert(raw_test_items)
+    if max_samples_per_split:
+        train_split, val_split, test_split = [x[:max_samples_per_split] for x in (train_split, val_split, test_split)]
     return train_split, val_split, test_split, caches
 
 
@@ -483,3 +527,4 @@ class VerifierDataset(Dataset):
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
         return self.samples[idx]
+

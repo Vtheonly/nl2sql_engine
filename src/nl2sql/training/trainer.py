@@ -3,6 +3,12 @@ from __future__ import annotations
 import itertools
 import math
 import random
+import json
+import time
+from tqdm.auto import tqdm
+from nl2sql.artifacts.store import fingerprint, code_versions, dependency_versions, atomic_json, inventory
+from nl2sql.artifacts.cache import record_key
+from nl2sql.datasets.tokenized import precompute_inputs
 from pathlib import Path
 from typing import Any, Optional
 
@@ -138,6 +144,7 @@ class NL2SQLTrainer:
 
     def __init__(self, cfg: EngineConfig) -> None:
         self.cfg = cfg
+        self.artifact_cache = None
         set_seed(cfg.seed)
         self.device = torch.device(cfg.training.device or ("cuda" if torch.cuda.is_available() else "cpu"))
         if self.device.type == "cuda" and not torch.cuda.is_available():
@@ -168,6 +175,8 @@ class NL2SQLTrainer:
         # seed alone: the trainer reseeds it per epoch (seed + epoch) before
         # iterating, which is what lets a mid-epoch resume replay the EXACT same
         # batch order and fast-forward to the interruption point.
+        if self.artifact_cache is not None and self.cfg.training.precompute_inputs and collate is not None:
+            dataset, collate = precompute_inputs(dataset, collate, self.artifact_cache, self.cfg)
         gen = torch.Generator() if shuffle else None
         return DataLoader(
             dataset,
@@ -200,6 +209,8 @@ class NL2SQLTrainer:
         forward_step_fn,
         save_fn,
     ) -> dict[str, Any]:
+        if len(train_loader) == 0:
+            raise ValueError(f"No training inputs for {stage}; inspect rejected SQL and verifier sample counts")
         model = model.to(self.device)
         tcfg = self.cfg.training
         optimizer = torch.optim.AdamW(model.parameters(), lr=tcfg.learning_rate, weight_decay=tcfg.weight_decay)
@@ -258,7 +269,10 @@ class NL2SQLTrainer:
             running_loss = 0.0
             n_batches = 0
 
-            for step_idx, batch in enumerate(epoch_iter):
+            epoch_start = time.perf_counter()
+            progress = tqdm(epoch_iter, total=n_loader_batches - skip,
+                            desc=f"{stage} epoch {epoch + 1}/{tcfg.epochs}", unit="batch")
+            for step_idx, batch in enumerate(progress):
                 # Absolute batch index within the epoch: grad-accum windows and the
                 # epoch-end boundary must line up with the original (pre-interruption)
                 # indexing, not with the resumed remainder's local index.
@@ -273,12 +287,25 @@ class NL2SQLTrainer:
 
                 if (abs_idx + 1) % tcfg.grad_accum_steps == 0 or (abs_idx + 1) == n_loader_batches:
                     scaler.unscale_(optimizer)
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), tcfg.max_grad_norm)
+                    grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), tcfg.max_grad_norm))
                     scaler.step(optimizer)
                     scaler.update()
                     scheduler.step()
                     optimizer.zero_grad(set_to_none=True)
                     global_step += 1
+                    progress.set_postfix(loss=round(float(loss.item()), 4), lr=scheduler.get_last_lr()[0], step=global_step)
+                    if global_step % tcfg.log_every_steps == 0:
+                        metric = {"stage": stage, "epoch": epoch + 1, "batch": abs_idx + 1,
+                                  "batches": n_loader_batches, "step": global_step, "steps": total_steps,
+                                  "loss": float(loss.item()), "lr": scheduler.get_last_lr()[0],
+                                  "gradient_norm": grad_norm,
+                                  "batches_per_sec": n_batches / max(time.perf_counter() - epoch_start, 1e-6),
+                                  "resources": get_resource_stats()}
+                        logger.info("Training: %s", metric)
+                        metric_file = Path(tcfg.output_dir) / "metrics" / f"{stage}.jsonl"
+                        metric_file.parent.mkdir(parents=True, exist_ok=True)
+                        with metric_file.open("a") as f:
+                            f.write(json.dumps(metric) + "\n")
 
                     if global_step % tcfg.save_every_steps == 0 and (abs_idx + 1) < n_loader_batches:
                         # Mid-epoch save: current epoch + batches already processed,
@@ -298,7 +325,7 @@ class NL2SQLTrainer:
                 model.eval()
                 v_sum, v_cnt = 0.0, 0
                 with torch.no_grad():
-                    for batch in val_loader:
+                    for batch in tqdm(val_loader, desc=f"{stage} validation", unit="batch"):
                         with torch.amp.autocast(device_type=self.device.type, dtype=amp_dtype, enabled=(amp_dtype is not None)):
                             v_sum += float(forward_step_fn(model, batch, self.device).item())
                         v_cnt += 1
@@ -381,6 +408,10 @@ class NL2SQLTrainer:
         return self._run_generic_loop("linker", model, t_loader, v_loader, step, lambda m, d: m.save_pretrained(d))
 
     def train_parser(self, train_records: list[ExampleRecord], val_records: list[ExampleRecord], caches: dict[str, tuple[SchemaBundle, ValueIndex]]) -> dict[str, Any]:
+        parser_key = fingerprint(record_key(train_records), record_key(val_records),
+                                 {db: b.model_dump(mode="json") for db, (b, _) in caches.items()},
+                                 self.cfg.models.parser_max_plans,
+                                 code_versions("compiler/query_plan.py", "models/structured_parser.py"), dependency_versions())
         entries, train_labels = learn_catalog(train_records, caches, self.cfg.models.parser_max_plans)
         indices = {entry.plan: i + 1 for i, entry in enumerate(entries)}
         val_labels = []
@@ -389,6 +420,16 @@ class NL2SQLTrainer:
             val_labels.append(indices.get(label.plan, 0) if label else 0)
 
         def dataset(records, labels):
+            def build(folder):
+                features = torch.stack([question_features(r.question, r.evidence) for r in tqdm(records, desc="Parser features")])
+                torch.save({"features": features, "labels": torch.tensor(labels)}, folder / "features.pt")
+                catalog = [{"plan": e.plan.__dict__, "table_terms": e.table_terms,
+                            "column_terms": e.column_terms, "column_types": e.column_types} for e in entries]
+                atomic_json(folder / "catalog.json", catalog)
+            if self.artifact_cache:
+                folder = self.artifact_cache.get("preprocessing/query_plans", fingerprint(parser_key, record_key(records)), build)
+                data = torch.load(folder / "features.pt", weights_only=True)
+                return torch.utils.data.TensorDataset(data["features"], data["labels"])
             features = torch.stack([question_features(r.question, r.evidence) for r in records])
             return torch.utils.data.TensorDataset(features, torch.tensor(labels))
 
@@ -482,9 +523,30 @@ class NL2SQLTrainer:
         rng = random.Random(self.cfg.seed)
         subset = records[:] if len(records) <= max_records else rng.sample(records, max_records)
         samples: list[dict[str, Any]] = []
+        mining_key = fingerprint(record_key(subset), self.cfg.models.model_dump(),
+                                 inventory(art_dir), self.cfg.seed, chunk,
+                                 code_versions("training/trainer.py", "compiler/sql_compiler.py", "evaluation/evaluator.py"),
+                                 dependency_versions())
 
         for chunk_start in range(0, len(subset), chunk):
             chunk_records = subset[chunk_start : chunk_start + chunk]
+            chunk_key = fingerprint(mining_key, chunk_start)
+            cached_samples = None
+            if self.artifact_cache:
+                # Build callback is below so a valid hit bypasses SQL execution.
+                folder = self.artifact_cache.root / "preprocessing/negatives" / chunk_key
+                if self.artifact_cache.store:
+                    self.artifact_cache.store.restore("preprocessing/negatives", chunk_key, folder)
+                marker = folder / ".complete.json"
+                if marker.exists() and json.loads(marker.read_text()) == inventory(folder):
+                    cached_samples = json.loads((folder / "samples.json").read_text())
+                elif (folder / "samples.json").is_file() and self.artifact_cache.store:
+                    cached_samples = json.loads((folder / "samples.json").read_text())
+            if cached_samples is not None:
+                samples.extend(cached_samples)
+                logger.info("Verifier mining cache hit: %d/%d", min(chunk_start + chunk, len(subset)), len(subset))
+                continue
+            sample_start = len(samples)
             with torch.inference_mode():
                 for rec in chunk_records:
                     bundle, v_idx = caches[rec.db_id]
@@ -528,6 +590,10 @@ class NL2SQLTrainer:
                                 "exec_status": f"ok rows={len(p_rows)}" if p_ok and p_rows is not None else f"err={p_msg[:60]}",
                                 "label": 0.0,
                             })
+            if self.artifact_cache:
+                def save_chunk(folder):
+                    atomic_json(folder / "samples.json", samples[sample_start:])
+                self.artifact_cache.get("preprocessing/negatives", chunk_key, save_chunk)
             if chunk_start + chunk < len(subset):
                 logger.info(
                     "[%s] verifier mining: %d/%d records, %d samples so far",
@@ -608,3 +674,4 @@ class NL2SQLTrainer:
         self._calibrate_temperature(model, v_samples, self.cfg.models.verifier_max_length)
         model.save_pretrained(verifier_dir)
         return result
+
