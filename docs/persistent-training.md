@@ -79,3 +79,11 @@ Start from branch `work/hf-persistent-training`. Review this handoff, run
 `python -m pytest -ra`, then implement and verify the remaining points above.
 The architecture remains a compact encoder-based linker, discriminative structured
 parser, verifier, and late fusion; no generative NL-to-SQL model was introduced.
+
+## Follow-up validation changes
+
+- Migrated the CLI to the same persistent setup as the notebook, with explicit local-only mode.
+- Updated notebook contract tests for the new API and added AST parsing.
+- Added offline fault-injection tests for interrupted builds, failed uploads, malformed manifests and checksums.
+- Cache builds now use clean staging directories and publish before marking completion.
+- Live private Hub round-trip and full GPU training remain acceptance gates; do not treat an offline suite as proof of either.

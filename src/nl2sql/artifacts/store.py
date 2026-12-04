@@ -140,7 +140,7 @@ class HubStore:
     def _parts(namespace, key):
         for value in (namespace, key):
             p = PurePosixPath(value)
-            if p.is_absolute() or ".." in p.parts or "\\" in value:
+            if not p.parts or p.is_absolute() or ".." in p.parts or "\\" in value:
                 raise ValueError("Unsafe artifact path")
         return f"{namespace}/{key}", f"manifests/{namespace}/{key}.json"
 
@@ -152,14 +152,24 @@ class HubStore:
             return None
         try:
             value = json.loads(self._download(name, self._info.sha).read_text())
-            if value.get("format") != FORMAT or value.get("prefix") != prefix:
+            if not isinstance(value, dict) or value.get("format") != FORMAT or value.get("prefix") != prefix:
                 return None
-            for rel in value["files"]:
+            files = value["files"]
+            if not isinstance(files, dict) or not files:
+                return None
+            for rel, meta in files.items():
                 path = PurePosixPath(rel)
-                if path.is_absolute() or ".." in path.parts or "\\" in rel:
+                if (not path.parts or path.is_absolute() or ".." in path.parts
+                        or "\\" in rel or path.as_posix() != rel
+                        or any(part.startswith(".") for part in path.parts)):
                     raise ValueError("Unsafe path in remote manifest")
+                if (not isinstance(meta, dict) or type(meta.get("size")) is not int
+                        or meta["size"] < 0 or not isinstance(meta.get("sha256"), str)
+                        or len(meta["sha256"]) != 64
+                        or any(c not in "0123456789abcdef" for c in meta["sha256"])):
+                    raise ValueError("Invalid checksum metadata")
             return value
-        except (json.JSONDecodeError, KeyError, EntryNotFoundError):
+        except (ValueError, TypeError, KeyError, EntryNotFoundError):
             logger.warning("Invalidated manifest %s", name)
             return None
 
@@ -172,7 +182,7 @@ class HubStore:
             return False
         # Validate existing files, including local files left by an interruption.
         def valid(p, meta):
-            return p.is_file() and p.stat().st_size == meta["size"] and digest(p) == meta["sha256"]
+            return not p.is_symlink() and p.is_file() and p.stat().st_size == meta["size"] and digest(p) == meta["sha256"]
         target = Path(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".restore-", dir=target.parent) as tmp:

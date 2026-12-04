@@ -2,11 +2,12 @@
 
 Checks (a) the notebook is structurally valid, (b) no code cell contains core
 implementation logic (models, losses, loops, downloads, uploads), and (c) the
-cell sequence drives exactly the public pipeline interface: from_config_file ->
+cell sequence drives exactly the public pipeline interface: create_pipeline ->
 prepare_data -> train -> evaluate -> push_artifacts.
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -57,6 +58,7 @@ def test_notebook_is_structurally_valid() -> None:
         assert isinstance(cell["source"], list)
         assert all(isinstance(line, str) for line in cell["source"])
         if cell["cell_type"] == "code":
+            ast.parse("".join(cell["source"]))
             assert isinstance(cell.get("outputs", []), list)
             assert cell.get("execution_count") is None or isinstance(cell["execution_count"], int)
     # Exactly one markdown title cell followed by the six documented sections
@@ -89,7 +91,8 @@ def test_notebook_contains_no_implementation_logic() -> None:
 def test_notebook_orchestrates_public_pipeline_interface(tmp_path: Path, monkeypatch, engine_config) -> None:
     """Execute the notebook's code cells (minus the pip-install setup cell) against
     a stubbed pipeline, proving the cells drive the intended public API sequence."""
-    import nl2sql.pipeline as pipeline_mod
+    from contextlib import nullcontext
+    from types import SimpleNamespace
 
     nb = _load_notebook()
     code_cells = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
@@ -111,19 +114,13 @@ def test_notebook_orchestrates_public_pipeline_interface(tmp_path: Path, monkeyp
     })()
 
     class StubPipeline:
-        def __init__(self, cfg) -> None:
-            calls.append("init")
+        cfg = SimpleNamespace(
+            training=SimpleNamespace(output_dir=tmp_path),
+            hub=SimpleNamespace(repo_id="test/private-state"),
+        )
 
-        @classmethod
-        def from_config_file(cls, path, overrides=None):
-            calls.append("from_config_file")
-            assert overrides is not None
-            assert overrides["training"]["stage"] == "all"
-            assert overrides["training"]["device"] == "cuda"
-            assert overrides["training"]["epochs"] == 3
-            assert overrides["training"]["resume_from"] == "auto"
-            assert overrides["data"]["use_bird"] is True
-            return cls(overrides)
+        def status(self):
+            return [{"stage": "storage", "status": "Completed"}]
 
         def prepare_data(self):
             calls.append("prepare_data")
@@ -142,31 +139,25 @@ def test_notebook_orchestrates_public_pipeline_interface(tmp_path: Path, monkeyp
             calls.append("push_artifacts")
             return None
 
-    # Point the notebook's config file at a real config and stub the pipeline class
-    config_path = tmp_path / "default_train.yaml"
-    from nl2sql.config import save_config
-    save_config(engine_config, config_path)
-    monkeypatch.setattr(pipeline_mod, "NL2SQLPipeline", StubPipeline)
+    def create_pipeline(settings):
+        calls.append("create_pipeline")
+        assert settings["mode"] == "full"
+        return StubPipeline()
 
-    notebook_globals = {"__name__": "__nb__", "display": lambda *a, **k: None, "Path": Path}
+    notebook_globals = {
+        "__name__": "__nb__", "display": lambda *a, **k: None,
+        "Path": Path, "create_pipeline": create_pipeline,
+        "ResourceMonitor": lambda *a, **k: nullcontext(),
+        "SETTINGS": {"mode": "full", "resource_interval_sec": 30, "eval_max_samples": 100},
+    }
     monkeypatch.chdir(tmp_path)
-
-    # Skip the pip-install setup cell (cell 0); sandbox already has the package installed
     for src in code_cells[1:]:
-        src = src.replace('"configs/default_train.yaml"', repr(str(config_path)))
-        src = src.replace('Path("/content/drive/MyDrive/nl2sql_engine")', f'Path({str(tmp_path)!r})')
-        exec(compile(src, "<notebook-cell>", "exec"), notebook_globals)  # noqa: S102 - controlled execution
+        exec(compile(src, "<notebook-cell>", "exec"), notebook_globals)
 
     assert calls == [
-        "from_config_file",
-        "init",
-        "prepare_data",
-        "train",
-        "evaluate:val:False",
-        "evaluate:test:False",
-        "evaluate:test:True",
-        "evaluate:minidev:False",
-        "push_artifacts",
+        "create_pipeline", "prepare_data", "train", "push_artifacts",
+        "evaluate:val:False", "evaluate:test:False",
+        "evaluate:test:True", "evaluate:minidev:False", "push_artifacts",
     ]
     # The notebook kept references to the results for its monitoring display
     assert notebook_globals["data_summary"]["train_examples"] == 4

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 from pathlib import Path
 
 from nl2sql.artifacts.store import atomic_json, fingerprint, inventory
@@ -23,16 +25,25 @@ class ArtifactCache:
             valid = False
         if valid:
             logger.info("Local cache hit: %s/%s", namespace, key)
+            if self.store:
+                self.store.publish(namespace, key, target)
             return target
         if self.store and self.store.restore(namespace, key, target):
             atomic_json(marker, inventory(target))
             return target
-        target.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
         logger.info("Building %s/%s", namespace, key)
-        build(target)
-        atomic_json(marker, inventory(target))
-        if self.store:
-            self.store.publish(namespace, key, target)
+        with tempfile.TemporaryDirectory(prefix=".build-", dir=target.parent) as tmp:
+            staging = Path(tmp)
+            build(staging)
+            if not inventory(staging):
+                raise ValueError(f"Empty artifact: {namespace}/{key}")
+            if self.store:
+                self.store.publish(namespace, key, staging)
+            atomic_json(staging / ".complete.json", inventory(staging))
+            if target.exists():
+                shutil.rmtree(target)
+            staging.rename(target)
         return target
 
 
