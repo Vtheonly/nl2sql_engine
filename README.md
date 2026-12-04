@@ -80,3 +80,13 @@ notebooks/train_nl2sql.ipynb # thin orchestrator (no implementation logic)
 src/nl2sql/                  # all implementation code
 tests/                       # unit + heavy regression suites
 ```
+
+## Experimental neural compositional V2
+
+V2 is available on `work/neural-compositional-v2` alongside the preserved V1 baseline.
+It uses one shared encoder, a relational schema graph, cross-attention, learned
+fusion, dynamic pointers and expression-production decoding. The existing Colab
+notebook selects V1/V2 and individual training stages. See
+[usage](docs/neural-v2-usage.md), [task registry](docs/neural-v2-tasks.md), and
+[measured verification](docs/neural-v2-verification.md). Complex SQL compiler tests
+do not establish learned held-out accuracy; V2 remains experimental.

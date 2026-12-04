@@ -20,6 +20,8 @@ class ArtifactCache:
         self.pending = {}
         self.max_batch_files = max(1, max_batch_files)
         self.max_batch_bytes = max(1, max_batch_bytes)
+        self.destination = {"repo_id": getattr(store, "repo_id", type(store).__qualname__),
+                            "repo_type": getattr(store, "repo_type", None)}
         # Completion and synchronization are independent. Rediscover all completed
         # local work, including a crash after rename but before journal creation.
         if self.store and self.root.exists():
@@ -30,7 +32,7 @@ class ArtifactCache:
                     if json.loads(marker.read_text()) != files:
                         continue
                     synced = target / ".synced.json"
-                    if synced.is_file() and json.loads(synced.read_text()) == files:
+                    if synced.is_file() and json.loads(synced.read_text()) == self._ack(files):
                         continue
                     relative = target.relative_to(self.root)
                     namespace, key = relative.parent.as_posix(), relative.name
@@ -38,6 +40,9 @@ class ArtifactCache:
                 except (ValueError, OSError):
                     continue
         self._journal()
+
+    def _ack(self, files):
+        return {"destination": self.destination, "files": files}
 
     def _journal(self):
         if self.store:
@@ -49,7 +54,7 @@ class ArtifactCache:
             return
         synced = target / ".synced.json"
         try:
-            if synced.is_file() and json.loads(synced.read_text()) == inventory(target):
+            if synced.is_file() and json.loads(synced.read_text()) == self._ack(inventory(target)):
                 return
         except (OSError, ValueError):
             pass
@@ -86,7 +91,7 @@ class ArtifactCache:
                 for entry in entries:
                     self.store.publish(*entry)
             for ns, key, path in entries:
-                atomic_json(path / ".synced.json", inventory(path))
+                atomic_json(path / ".synced.json", self._ack(inventory(path)))
                 del self.pending[(ns, key)]
             self._journal()
 

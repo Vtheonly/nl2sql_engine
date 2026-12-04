@@ -46,6 +46,10 @@ class DenseTableEncoder:
         for i in range(0, len(texts), batch_size):
             batch = texts[i : i + batch_size]
             enc = self.tokenizer(batch, padding=True, truncation=True, max_length=256, return_tensors="pt").to(self.device)
+            # ModernBERT has no token-type embeddings even when a generic fast
+            # tokenizer emits segment IDs. BERT-family encoders still accept them.
+            if getattr(self.model.config, "model_type", "") == "modernbert":
+                enc.pop("token_type_ids", None)
             out = self.model(**enc).last_hidden_state[:, 0]
             out = torch.nn.functional.normalize(out, p=2, dim=-1)
             vecs.append(out.cpu().numpy())

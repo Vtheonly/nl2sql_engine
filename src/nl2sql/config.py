@@ -63,7 +63,9 @@ class TrainingConfig(BaseModel):
     keep_last_k_checkpoints: int = Field(default=3, ge=1)
     early_stopping_patience: int = Field(default=3, ge=1)
     resume_from: Optional[str] = "auto"
-    num_workers: int = 2
+    # Tokenization is precomputed; forking workers after encoder initialization
+    # can deadlock OpenMP/CUDA. Explicitly opt into workers when appropriate.
+    num_workers: int = 0
     # Warmup-Stable-Decay (WSD) replaces the fixed-horizon cosine by default:
     # extending training across multiple Colab sessions never decays the LR to
     # exactly zero, so resumed runs keep learning instead of freezing.

@@ -56,3 +56,56 @@ def test_quota_metadata_survives_restart(tmp_path, monkeypatch):
     restarted = HubStore(cfg, api=object())
     with pytest.raises(OSError, match='cooling down'):
         restarted._commit(lambda: pytest.fail('Must honor previous quota'))
+
+
+def test_sync_ack_is_bound_to_destination(tmp_path):
+    first=Store();first.repo_id='one/private'
+    cache=ArtifactCache(tmp_path,first)
+    cache.get('test','key',lambda p:(p/'data').write_text('ok'))
+    second=Store();second.repo_id='two/private'
+    cache=ArtifactCache(tmp_path,second)
+    cache.flush()
+    assert second.batches==[[('test','key')]]
+
+
+def test_real_store_batched_roundtrip_and_lost_server_ack(tmp_path,monkeypatch):
+    from pathlib import Path
+    from nl2sql.artifacts import store as module
+    monkeypatch.setattr(module.time,'sleep',lambda _:None)
+    class FakeHub:
+        def __init__(self):
+            self.sha='initial';self.files={};self.commits=0;self.lose_ack=False
+        def repo_info(self,*args,**kwargs):
+            return SimpleNamespace(sha=self.sha,private=True,siblings=[
+                SimpleNamespace(rfilename=name,size=len(data),lfs=None) for name,data in self.files.items()])
+        def create_commit(self,operations,parent_commit,**kwargs):
+            if parent_commit!=self.sha:
+                response=httpx.Response(409,request=httpx.Request('POST','https://huggingface.co'))
+                raise HfHubHTTPError('Parent conflict',response=response)
+            files=dict(self.files)
+            for operation in operations:
+                data=operation.path_or_fileobj
+                files[operation.path_in_repo]=data if isinstance(data,bytes) else Path(data).read_bytes()
+            self.files=files;self.commits+=1;self.sha=f'commit-{self.commits}'
+            if self.lose_ack:
+                self.lose_ack=False
+                raise OSError('Response lost after successful commit')
+            return SimpleNamespace(commit_url='https://huggingface.co/test/'+self.sha)
+        def download(self,repo,name,revision,**kwargs):
+            assert revision==self.sha
+            path=tmp_path/'downloads'/name
+            path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(self.files[name])
+            return str(path)
+    api=FakeHub();cfg=HubConfig(repo_id='test/private',min_commit_interval_sec=0)
+    store=HubStore(cfg,api,api.download)
+    cache=ArtifactCache(tmp_path/'cache',store,batch_size=2)
+    cache.get('v2','one',lambda p:(p/'data').write_text('one'))
+    api.lose_ack=True
+    cache.get('v2','two',lambda p:(p/'data').write_text('two'))
+    assert api.commits==1
+    assert not cache.pending
+    assert store.restore('v2','two',tmp_path/'restored')
+    assert (tmp_path/'restored/data').read_text()=='two'
+    cache.get('v2','one',lambda _:pytest.fail('Must reuse completed cache'))
+    cache.flush()
+    assert api.commits==1

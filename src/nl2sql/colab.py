@@ -38,6 +38,8 @@ def create_pipeline(settings, config_file="configs/default_train.yaml"):
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() and mode == "full" else "cpu"
     precision = ("bf16" if device == "cuda" and torch.cuda.is_bf16_supported() else "no")
+    if settings.get("architecture") == "v2" and device == "cuda" and precision == "no":
+        precision = "fp16"
     run_name = settings.get("run_name", "structured_v2")
     if not run_name or run_name in (".", "..") or Path(run_name).name != run_name or "\\" in run_name:
         raise ValueError("run_name must be a directory name")
@@ -65,6 +67,7 @@ def create_pipeline(settings, config_file="configs/default_train.yaml"):
     for group in ("data", "models", "training", "hub"):
         overrides[group].update(settings.get(group, {}))
     cfg = load_config(config_file, overrides)
+    cfg.hub.sync_state_dir = root / "hub-sync"
     if cfg.hub.enabled:
         cfg.hub.token = secret_token()
         store = HubStore(cfg.hub).initialize()
@@ -83,7 +86,9 @@ def create_pipeline(settings, config_file="configs/default_train.yaml"):
             revision = cfg.data.dataset_revisions.get(repo, cfg.data.dataset_revision)
             cfg.data.dataset_revisions[repo] = api.dataset_info(repo, revision=revision).sha
             logger.info("Pinned dataset %s @ %s", repo, cfg.data.dataset_revisions[repo])
-        for field in ("embedder_model_id", "linker_model_id", "verifier_model_id"):
+        fields = (("linker_model_id",) if settings.get("architecture") == "v2" else
+                  ("embedder_model_id", "linker_model_id", "verifier_model_id"))
+        for field in fields:
             model_id = getattr(cfg.models, field)
             if Path(model_id).is_dir():
                 continue
