@@ -88,6 +88,18 @@ class HubStore:
                 if attempt + 1 == self.cfg.retries:
                     raise
                 delay = min(30, 2 ** attempt)
+                if status == 429:
+                    headers = getattr(exc.response, "headers", {})
+                    try:
+                        delay = max(delay, float(headers.get("Retry-After", "nan")))
+                        if not headers.get("Retry-After"):
+                            raise ValueError("No Retry-After")
+                    except (ValueError, TypeError):
+                        logger.warning("Hub rate limit reached; local artifacts retained. Retry after quota resets.")
+                        raise
+                    if delay > 60:
+                        logger.warning("Hub rate limit reached (retry after %.0fs); local artifacts retained.", delay)
+                        raise
                 # Do not log response bodies, headers, or URLs containing credentials.
                 logger.warning("%s failed (%s); retry %d/%d in %ds", label,
                                type(exc).__name__, attempt + 1, self.cfg.retries, delay)
@@ -207,48 +219,61 @@ class HubStore:
         return True
 
     def publish(self, namespace, key, folder: Path):
-        prefix, manifest_name = self._parts(namespace, key)
-        folder = Path(folder)
-        files = inventory(folder)
-        if not files:
-            return None
-        old = self.manifest(namespace, key)
-        if old and old["files"] == files:
-            logger.info("Already synchronized: %s", prefix)
-            return None
+        return self.publish_many([(namespace, key, folder)])
+
+    def publish_many(self, entries):
+        """Commit a batch of independent artifacts atomically; retain v1 manifests."""
         operations = []
-        for rel, meta in tqdm(files.items(), desc=f"Hash/upload {namespace}", unit="file"):
-            if old is None or old["files"].get(rel) != meta:
-                logger.info("Upload %s (%.2f MB)", rel, meta["size"] / 1e6)
-                operations.append(CommitOperationAdd(path_in_repo=f"{prefix}/{rel}", path_or_fileobj=str(folder / rel)))
-        if old:
-            operations.extend(CommitOperationDelete(path_in_repo=f"{prefix}/{rel}")
-                              for rel in old["files"] if rel not in files)
-        manifest = {"format": FORMAT, "prefix": prefix, "files": files}
-        operations.append(CommitOperationAdd(path_in_repo=manifest_name,
-                          path_or_fileobj=json.dumps(manifest, sort_keys=True).encode()))
-        commit = self.retry(f"Sync {prefix}", lambda: self.api.create_commit(
+        manifests = []
+        seen = set()
+        for namespace, key, folder in entries:
+            prefix, manifest_name = self._parts(namespace, key)
+            if prefix in seen:
+                raise ValueError("Duplicate artifact in upload batch")
+            seen.add(prefix)
+            folder = Path(folder)
+            files = inventory(folder)
+            if not files:
+                continue
+            old = self.manifest(namespace, key)
+            if old and old["files"] == files:
+                logger.info("Already synchronized: %s", prefix)
+                continue
+            for rel, meta in files.items():
+                if old is None or old["files"].get(rel) != meta:
+                    logger.info("Queue upload %s/%s (%.2f MB)", prefix, rel, meta["size"] / 1e6)
+                    operations.append(CommitOperationAdd(path_in_repo=f"{prefix}/{rel}",
+                                                        path_or_fileobj=str(folder / rel)))
+            if old:
+                operations.extend(CommitOperationDelete(path_in_repo=f"{prefix}/{rel}")
+                                  for rel in old["files"] if rel not in files)
+            manifest = {"format": FORMAT, "prefix": prefix, "files": files}
+            operations.append(CommitOperationAdd(path_in_repo=manifest_name,
+                              path_or_fileobj=json.dumps(manifest, sort_keys=True).encode()))
+            manifests.append((namespace, key, manifest))
+        if not operations:
+            return None
+        logger.info("Uploading %d artifacts in one Hub commit (%d operations)", len(manifests), len(operations))
+        commit = self.retry("Sync artifact batch", lambda: self.api.create_commit(
             repo_id=self.repo_id, repo_type=self.repo_type, operations=operations,
-            commit_message=f"Sync {prefix}"))
+            commit_message=f"Sync {len(manifests)} NL2SQL artifacts"))
         self.refresh()
-        verified = self.manifest(namespace, key)
-        if verified != manifest:
-            raise IOError(f"Upload manifest verification failed: {prefix}")
-        # Verify server-side LFS SHA256 or Git blob hash for every committed file.
         remote = {f.rfilename: f for f in self._info.siblings}
-        for rel, meta in files.items():
-            entry = remote.get(f"{prefix}/{rel}")
-            if entry is None or entry.size != meta["size"]:
-                raise IOError(f"Upload size verification failed: {rel}")
-            lfs = getattr(entry, "lfs", None)
-            remote_sha = (lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None))
-            if remote_sha:
-                if remote_sha != meta["sha256"]:
-                    raise IOError(f"Upload checksum verification failed: {rel}")
-            else:
-                # Small non-LFS files are cheap to read back, unlike model weights.
-                if digest(self._download(f"{prefix}/{rel}", self._info.sha)) != meta["sha256"]:
-                    raise IOError(f"Upload checksum verification failed: {rel}")
-        logger.info("Synchronized and verified %s: %d files, %.2f MB", prefix,
-                    len(files), sum(x["size"] for x in files.values()) / 1e6)
+        for namespace, key, manifest in manifests:
+            prefix, files = manifest["prefix"], manifest["files"]
+            if self.manifest(namespace, key) != manifest:
+                raise IOError(f"Upload manifest verification failed: {prefix}")
+            for rel, meta in files.items():
+                entry = remote.get(f"{prefix}/{rel}")
+                if entry is None or entry.size != meta["size"]:
+                    raise IOError(f"Upload size verification failed: {prefix}/{rel}")
+                lfs = getattr(entry, "lfs", None)
+                remote_sha = (lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None))
+                if remote_sha:
+                    if remote_sha != meta["sha256"]:
+                        raise IOError(f"Upload checksum verification failed: {prefix}/{rel}")
+                elif digest(self._download(f"{prefix}/{rel}", self._info.sha)) != meta["sha256"]:
+                    raise IOError(f"Upload checksum verification failed: {prefix}/{rel}")
+            logger.info("Synchronized and verified %s: %d files, %.2f MB", prefix,
+                        len(files), sum(x["size"] for x in files.values()) / 1e6)
         return str(commit.commit_url)

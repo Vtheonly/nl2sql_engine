@@ -13,8 +13,29 @@ logger = get_logger(__name__)
 
 
 class ArtifactCache:
-    def __init__(self, root: Path, store=None):
+    def __init__(self, root: Path, store=None, batch_size: int = 1):
         self.root, self.store = Path(root), store
+        self.batch_size = max(1, batch_size)
+        self.pending = {}
+
+    def _queue(self, namespace, key, target):
+        if not self.store:
+            return
+        self.pending[(namespace, key)] = target
+        if len(self.pending) >= self.batch_size:
+            self.flush()
+
+    def flush(self):
+        """Only clear pending uploads after verification. Local data survives failures."""
+        if not self.pending:
+            return
+        entries = [(ns, key, path) for (ns, key), path in self.pending.items()]
+        if hasattr(self.store, "publish_many"):
+            self.store.publish_many(entries)
+        else:
+            for entry in entries:
+                self.store.publish(*entry)
+        self.pending.clear()
 
     def get(self, namespace, key, build):
         target = self.root / namespace / key
@@ -25,8 +46,7 @@ class ArtifactCache:
             valid = False
         if valid:
             logger.info("Local cache hit: %s/%s", namespace, key)
-            if self.store:
-                self.store.publish(namespace, key, target)
+            self._queue(namespace, key, target)
             return target
         if self.store and self.store.restore(namespace, key, target):
             atomic_json(marker, inventory(target))
@@ -38,12 +58,11 @@ class ArtifactCache:
             build(staging)
             if not inventory(staging):
                 raise ValueError(f"Empty artifact: {namespace}/{key}")
-            if self.store:
-                self.store.publish(namespace, key, staging)
             atomic_json(staging / ".complete.json", inventory(staging))
             if target.exists():
                 shutil.rmtree(target)
             staging.rename(target)
+        self._queue(namespace, key, target)
         return target
 
 

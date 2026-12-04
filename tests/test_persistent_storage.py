@@ -30,7 +30,7 @@ def test_interrupted_build_and_stale_files(tmp_path):
     assert cache.get("test", "key", fail) == result
 
 
-def test_failed_upload_does_not_mark_completed(tmp_path):
+def test_failed_upload_preserves_local_completed_artifact(tmp_path):
     class FakeStore:
         attempts = 0
 
@@ -47,8 +47,12 @@ def test_failed_upload_does_not_mark_completed(tmp_path):
     build = lambda p: (p / "data").write_text("ok")
     with pytest.raises(OSError):
         cache.get("test", "key", build)
-    assert not (tmp_path / "test/key/.complete.json").exists()
-    assert cache.get("test", "key", build).is_dir()
+    assert (tmp_path / "test/key/.complete.json").exists()
+    def must_not_rebuild(folder):
+        pytest.fail("Completed local data must be reused")
+    # A new cache instance also rediscovers the completed local artifact.
+    cache = ArtifactCache(tmp_path, store)
+    assert cache.get("test", "key", must_not_rebuild).is_dir()
     assert store.attempts == 2
 
 
@@ -119,3 +123,36 @@ def test_transient_upload_retry(monkeypatch):
 
     assert store.retry("test upload", operation) == "ok"
     assert len(calls) == 3
+
+
+def test_cache_batches_and_flushes_tail(tmp_path):
+    class Store:
+        def __init__(self):
+            self.batches = []
+        def restore(self, *args):
+            return False
+        def publish_many(self, entries):
+            self.batches.append([(ns, key) for ns, key, _ in entries])
+    store = Store()
+    cache = ArtifactCache(tmp_path, store, batch_size=3)
+    for i in range(5):
+        cache.get("test", str(i), lambda p: (p / "data").write_text("ok"))
+    assert [len(b) for b in store.batches] == [3]
+    cache.flush()
+    assert [len(b) for b in store.batches] == [3, 2]
+    cache.flush()
+    assert len(store.batches) == 2
+
+
+def test_rate_limit_does_not_short_retry_hourly_quota(monkeypatch):
+    from nl2sql.artifacts import store as module
+    import httpx
+    response = httpx.Response(429, headers={"Retry-After": "3600"},
+                              request=httpx.Request("POST", "https://huggingface.co"))
+    error = module.HfHubHTTPError("Rate limit", response=response)
+    monkeypatch.setattr(module.time, "sleep", lambda _: pytest.fail("Must not spin on hourly quota"))
+    store = HubStore(HubConfig(retries=4), api=object())
+    def fail():
+        raise error
+    with pytest.raises(module.HfHubHTTPError):
+        store.retry("test", fail)

@@ -40,7 +40,7 @@ class NL2SQLPipeline:
         run_dir.mkdir(parents=True, exist_ok=True)
         save_config(cfg, run_dir / "config_snapshot.yaml")
         self.store = store or (HubStore(cfg.hub).initialize() if cfg.hub.enabled else None)
-        self.cache = ArtifactCache(Path(cfg.work_dir) / "cache", self.store)
+        self.cache = ArtifactCache(Path(cfg.work_dir) / "cache", self.store, batch_size=16)
         self._stage_keys = {}
 
     @classmethod
@@ -63,6 +63,7 @@ class NL2SQLPipeline:
         )
         # BIRD mini-dev shares the dev database caches; expose it as its own split so
         # the downloaded benchmark is actually usable (previously dead on disk).
+        self.cache.flush()
         self.minidev_records = load_minidev_records(self.acq, self.caches)
         summary = {
             "train_examples": len(self.train_records),
@@ -122,6 +123,7 @@ class NL2SQLPipeline:
     def _sync_stage(self, stage):
         if self.store is None:
             return
+        self.cache.flush()
         run = Path(self.cfg.training.output_dir)
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -310,6 +312,7 @@ class NL2SQLPipeline:
 
     def push_artifacts(self) -> Optional[str]:
         if self.store:
+            self.cache.flush()
             for stage in self._stage_keys:
                 self._sync_stage(stage)
             folder = Path(self.cfg.training.output_dir)
