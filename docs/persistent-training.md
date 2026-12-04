@@ -94,3 +94,7 @@ cache identity incorporating schema/model contents, and checkpoint selection tha
 newer compatible local state rather than replacing it with an older remote snapshot.
 The Colab SSH workflow requires both COLAB_ADC_JSON and HF_TOKEN Actions secrets;
 no training checkpoint archives are uploaded to the public GitHub repository.
+
+
+## Next Codex session (2026-12-04)
+Read [NL2SQL V2 neural architecture and implementation handoff](neural-nl2sql-v2-handoff.md). The latest Colab job hit HF commit rate limits; commit 2aadfcd batches cache uploads and retains completed local data. Do not restart the runtime filesystem. Verify CI and real resume before switching to V2. The handoff includes the full design and audit of rigid semantic components.
