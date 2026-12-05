@@ -12,7 +12,9 @@ from nl2sql.v2.model import NeuralParser
 def tiny_model(tmp_path):
     vocab=['[PAD]','[UNK]','[CLS]','[SEP]','[MASK]','show','names','2','people','name','id','table','column','integer','text','value','question','scope','symbol','number']
     path=tmp_path/'vocab.txt';path.write_text('\n'.join(vocab))
-    tokenizer=BertTokenizerFast(vocab_file=str(path),do_lower_case=True)
+    tokenizer=BertTokenizerFast(str(path),do_lower_case=True)
+    assert len(tokenizer)==len(vocab)
+    assert tokenizer.convert_tokens_to_ids('show')==5
     encoder=BertModel(BertConfig(vocab_size=len(vocab),hidden_size=32,num_hidden_layers=1,num_attention_heads=4,intermediate_size=64,hidden_dropout_prob=0.,attention_probs_dropout_prob=0.))
     model=NeuralParser(encoder,hidden=32,dropout=0.)
     bundle=SchemaBundle(db_id='tiny',dialect='sqlite',ddl_hash='x',tables=[TableInfo(name='people',columns=[ColumnInfo(name='name',data_type='TEXT'),ColumnInfo(name='id',data_type='INTEGER',is_pk=True)])])
