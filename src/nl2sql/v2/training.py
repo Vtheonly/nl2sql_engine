@@ -141,7 +141,8 @@ class V2Trainer:
                         {db:b.model_dump(mode='json') for db,(b,_) in self.caches.items()},
                         encoder_config,self.encoder_origin,self.model.hidden,self.model.heads,self.model.dropout,training,self.cfg.seed,
                         self.tokenizer.backend_tokenizer.to_str(),
-                        code_versions('v2/model.py','v2/grammar.py','v2/ir.py','v2/graph.py','v2/attention.py'),
+                        code_versions('v2/model.py','v2/grammar.py','v2/ir.py','v2/graph.py','v2/attention.py',
+                                      'v2/data.py','v2/training.py','training/loop.py','models/encoder.py'),
                         {'optimizer_format':2,'parser_objective':1},dependency_versions())
         identity=self.root/'compatibility.json'
         if identity.exists() and json.loads(identity.read_text())['key']!=key:
@@ -308,7 +309,8 @@ class V2Trainer:
                 # Train against the decoder's actual executable mistakes as well as
                 # controlled semantic mutations. Never use execution success as label.
                 generated=self.model.decode(memory,sample['candidates'],bundle,beam_size=2,max_actions=min(self.cfg.models.max_actions,2*len(sample["actions"])+32),timeout_sec=2.) if self.model.trained_updates.item() else []
-            candidates=[record.sql]+[c['sql'] for c in generated]+list(candidate_mutations(record.sql,bundle))
+            canonical_gold=QueryIR.from_dict(sample['ir']).compile(bundle)
+            candidates=[canonical_gold]+[c['sql'] for c in generated]+list(candidate_mutations(canonical_gold,bundle))
             for sql in dict.fromkeys(candidates):
                 try:
                     ir=QueryIR.from_sql(sql,bundle);actions,pointers=targets(ir,sample['candidates'],bundle)

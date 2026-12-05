@@ -1,0 +1,66 @@
+{
+  "scope": "Imported SQLite labels only; predicted IR validation remains strict. This is supervision coverage, not learned accuracy.",
+  "source": "xlangai/spider train records with supplied prem-research/spider SQLite databases",
+  "before": {
+    "unsupported": 6,
+    "reason": "SQLite legacy double-quoted string labels parsed as unknown columns"
+  },
+  "after": {
+    "total": 6,
+    "ir_representable": 6,
+    "grounded_targets": 6,
+    "coverage": 1.0,
+    "unsupported_by_reason": {},
+    "failures": []
+  },
+  "cases": [
+    {
+      "id": "spider_train_447",
+      "db_id": "allergy_1",
+      "original_sql": "SELECT DISTINCT allergy FROM Allergy_type WHERE allergytype  =  \"food\"",
+      "normalized_supervision_sql": "SELECT DISTINCT \"a0\".\"Allergy\" AS \"c0\" FROM \"Allergy_Type\" AS \"a0\" WHERE \"a0\".\"AllergyType\" = 'food'",
+      "execution_equivalent": true,
+      "result_rows": 7
+    },
+    {
+      "id": "spider_train_448",
+      "db_id": "allergy_1",
+      "original_sql": "SELECT DISTINCT allergy FROM Allergy_type WHERE allergytype  =  \"food\"",
+      "normalized_supervision_sql": "SELECT DISTINCT \"a0\".\"Allergy\" AS \"c0\" FROM \"Allergy_Type\" AS \"a0\" WHERE \"a0\".\"AllergyType\" = 'food'",
+      "execution_equivalent": true,
+      "result_rows": 7
+    },
+    {
+      "id": "spider_train_449",
+      "db_id": "allergy_1",
+      "original_sql": "SELECT allergytype FROM Allergy_type WHERE allergy  =  \"Cat\"",
+      "normalized_supervision_sql": "SELECT \"a0\".\"AllergyType\" AS \"c0\" FROM \"Allergy_Type\" AS \"a0\" WHERE \"a0\".\"Allergy\" = 'Cat'",
+      "execution_equivalent": true,
+      "result_rows": 1
+    },
+    {
+      "id": "spider_train_450",
+      "db_id": "allergy_1",
+      "original_sql": "SELECT allergytype FROM Allergy_type WHERE allergy  =  \"Cat\"",
+      "normalized_supervision_sql": "SELECT \"a0\".\"AllergyType\" AS \"c0\" FROM \"Allergy_Type\" AS \"a0\" WHERE \"a0\".\"Allergy\" = 'Cat'",
+      "execution_equivalent": true,
+      "result_rows": 1
+    },
+    {
+      "id": "spider_train_451",
+      "db_id": "allergy_1",
+      "original_sql": "SELECT count(*) FROM Allergy_type WHERE allergytype  =  \"animal\"",
+      "normalized_supervision_sql": "SELECT COUNT(*) AS \"c0\" FROM \"Allergy_Type\" AS \"a0\" WHERE \"a0\".\"AllergyType\" = 'animal'",
+      "execution_equivalent": true,
+      "result_rows": 1
+    },
+    {
+      "id": "spider_train_452",
+      "db_id": "allergy_1",
+      "original_sql": "SELECT count(*) FROM Allergy_type WHERE allergytype  =  \"animal\"",
+      "normalized_supervision_sql": "SELECT COUNT(*) AS \"c0\" FROM \"Allergy_Type\" AS \"a0\" WHERE \"a0\".\"AllergyType\" = 'animal'",
+      "execution_equivalent": true,
+      "result_rows": 1
+    }
+  ]
+}

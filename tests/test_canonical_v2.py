@@ -261,3 +261,41 @@ def test_pretrained_legacy_bert_metadata_loads_actual_weights_without_mutating_s
     unknown=tmp_path/'unknown';unknown.mkdir();(unknown/'config.json').write_text(original)
     with pytest.raises(ValueError,match='explicit architecture'):
         load_backbone(str(unknown))
+
+
+def test_sqlite_legacy_labels_keep_identifiers_and_check_execution(tmp_path):
+    from nl2sql.v2.data import supervision_ir,prepare_targets
+    from nl2sql.datasets.prepare import ExampleRecord
+    from nl2sql.v2.training import V2Trainer
+    model,tok,bundle,*_=tiny_model(tmp_path)
+    path=tmp_path/'labels.sqlite'
+    with sqlite3.connect(path) as connection:
+        connection.executescript("CREATE TABLE people(id INTEGER,name TEXT); INSERT INTO people VALUES(1,'Ada'),(2,'Ben');")
+    sql='SELECT "name", "dessert" FROM people WHERE "name" = "Ada"'
+    record=ExampleRecord(id='legacy',source='spider',db_id='tiny',db_path=path,
+                         question='show name Ada dessert',sql=sql)
+    with pytest.raises(ValueError,match='scope_or_type'):QueryIR.from_sql(sql,bundle)
+    ir=supervision_ir(record,bundle)
+    compiled=ir.compile(bundle)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(sql).fetchall()==connection.execute(compiled).fetchall()==[('Ada','dessert')]
+    assert "'dessert'" in compiled and "'Ada'" in compiled
+    assert record.sql==sql
+    samples,coverage=prepare_targets([record],{'tiny':(bundle,None)})
+    assert coverage['grounded_targets']==1,coverage
+    trainer=V2Trainer(EngineConfig(training=TrainingConfig(output_dir=tmp_path/'run')),{},tok,model)
+    assert any(item['label']==1 for item in trainer.verifier_samples(samples))
+
+
+def test_sqlite_label_normalization_keeps_unknown_identifiers_strict(tmp_path):
+    from nl2sql.v2.data import supervision_ir
+    from types import SimpleNamespace
+    bundle=schema_from_ddl('CREATE TABLE people(id INTEGER,name TEXT)','labels')
+    path=tmp_path/'db.sqlite'
+    with sqlite3.connect(path) as connection:
+        connection.execute('CREATE TABLE people(id INTEGER,name TEXT)')
+    for sql in ['SELECT missing FROM people', 'SELECT p."missing" FROM people p WHERE name="Ada"']:
+        with pytest.raises(ValueError):supervision_ir(SimpleNamespace(sql=sql,db_path=path),bundle)
+    # Known quoted columns remain identifiers, including ambiguous joins.
+    with pytest.raises(ValueError):
+        supervision_ir(SimpleNamespace(sql='SELECT "id" FROM people a JOIN people b ON a.id=b.id',db_path=path),bundle)

@@ -31,6 +31,9 @@ Notebook, CLI, Python pipeline and authenticated server share the same V2 model.
 - Required pretrained weights at configured sources; downloaded `.bin` when no
   safetensors exist. Recorded encoder tensor provenance rather than silently using
   a random encoder from configuration alone.
+- Accepted legacy SQLite quoted-string supervision only after independent database
+  result checks, preserving strict identifier validation for predictions and raw
+  dataset SQL. The six affected benchmark records now all ground successfully.
 - Preserved reviewed compatible preprocessing keys, archived older model/optimizer
   state during migrations, and transferred compatible legacy encoder tensors only.
 

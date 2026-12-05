@@ -9,7 +9,7 @@ from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 from nl2sql.artifacts.store import fingerprint,code_versions,atomic_json
 from nl2sql.datasets.prepare import ExampleRecord
-from nl2sql.v2.ir import QueryIR
+from nl2sql.v2.ir import QueryIR,IRValidationError
 from nl2sql.v2.grammar import dynamic_candidates,targets,GrammarState
 from nl2sql.v2.graph import build_graph
 from nl2sql.v2 import IR_VERSION,GRAMMAR_VERSION
@@ -34,6 +34,45 @@ def link_labels(ir,bundle):
     return labels
 
 
+def supervision_ir(record,bundle):
+    """Read legacy SQLite DQS labels without relaxing predicted-IR validation.
+
+    SQLite treats an unresolved, unqualified double-quoted identifier as a string.
+    Imported benchmark SQL uses that legacy syntax. Resolve actual identifiers
+    first, and independently compare original/normalized SQLite execution before
+    accepting a normalized supervision target. Original records stay unchanged.
+    """
+    try:
+        return QueryIR.from_sql(record.sql,bundle)
+    except IRValidationError as original:
+        if bundle.dialect!='sqlite' or not isinstance(original.__cause__,sqlglot.errors.OptimizeError):raise
+        tree=sqlglot.parse_one(record.sql,read='sqlite');changed=False
+        for scope in traverse_scope(tree):
+            visible=set();owner=scope
+            while owner is not None:
+                visible.update(item.alias.casefold() for item in owner.expression.selects if isinstance(item,exp.Alias) and item.alias)
+                for source in owner.sources.values():
+                    if isinstance(source,exp.Table):
+                        table=bundle.get_table(source.name)
+                        if table:visible.update(c.name.casefold() for c in table.columns)
+                    else:
+                        visible.update(name.casefold() for name in (source.outer_columns or source.expression.named_selects))
+                        if '*' in visible:raise original
+                owner=owner.parent
+            for column in list(scope.columns):
+                if not column.table and column.this.args.get('quoted') and column.name.casefold() not in visible:
+                    column.replace(exp.Literal.string(column.name));changed=True
+        if not changed:raise original
+        ir=QueryIR.from_sql(tree.sql(dialect='sqlite'),bundle)
+        from nl2sql.v2.runtime import bounded_execute
+        from nl2sql.evaluation.evaluator import results_equivalent
+        ok,expected,_,_=bounded_execute(record.db_path,record.sql)
+        normalized_ok,actual,_,_=bounded_execute(record.db_path,ir.compile(bundle))
+        if not (ok and normalized_ok and results_equivalent(record.sql,expected,actual)):
+            raise IRValidationError('legacy_sqlite_label_execution_mismatch') from original
+        return ir
+
+
 def prepare_targets(records,caches,cache=None,max_actions=2048,max_candidates=65536,max_schema_nodes=16384):
     samples=[];failures=[];ir_count=0
     for record in records:
@@ -47,7 +86,6 @@ def prepare_targets(records,caches,cache=None,max_actions=2048,max_candidates=65
                             bundle.model_dump(mode='json'),
                             code_versions('v2/ir.py','v2/grammar.py','v2/data.py'))
             def build(folder):
-                ir=QueryIR.from_sql(record.sql,bundle)
                 actions,pointers=targets(ir,candidates,bundle)
                 if len(actions)>max_actions: raise ValueError('action_resource_bound')
                 state=GrammarState(max_actions=max_actions,bundle=bundle)
@@ -59,13 +97,13 @@ def prepare_targets(records,caches,cache=None,max_actions=2048,max_candidates=65
                 atomic_json(folder/'graph.json',{'texts':graph.texts,'edges':graph.edges.tolist(),
                             'relations':graph.types.tolist(),'confidence':graph.confidence.tolist()})
             # Measure representability separately from grounding coverage.
-            QueryIR.from_sql(record.sql,bundle)
+            ir=supervision_ir(record,bundle)
             ir_count+=1
             if cache:
                 folder=cache.get('preprocessing/v2/structural',key,build)
                 target=json.loads((folder/'target.json').read_text())
             else:
-                ir=QueryIR.from_sql(record.sql,bundle);actions,pointers=targets(ir,candidates,bundle)
+                actions,pointers=targets(ir,candidates,bundle)
                 if len(actions)>max_actions: raise ValueError('action_resource_bound')
                 state=GrammarState(max_actions=max_actions,bundle=bundle)
                 for action,pointer in zip(actions,pointers):state.advance(action,pointer,candidates)

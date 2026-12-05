@@ -13,7 +13,7 @@ This records engineering verification and the limits of the current model eviden
   their names/reasons are recorded in `verification/retired-v1-tests.json`, with
   historical source preserved in Git. Test counts are not directly comparable to
   the earlier V1+V2 suite.
-- Local full regression: 241 passing tests with both Transformers 4.57.3 and
+- Local full regression: 243 passing tests with both Transformers 4.57.3 and
   5.20.2. Dependency deprecation warnings remain. CI repeats full checks on Python
   3.10 and 3.12, including actual neural optimization and SQL execution.
 - Block attention matches full attention outputs and gradients. A 540-node schema
@@ -72,6 +72,15 @@ These establish verified supervision, not learned held-out recursive accuracy.
 Existing benchmark schema/value caches were guarded with exceptions on any rebuild
 during the real run. Only newly introduced synthetic databases could be introspected.
 All compatible benchmark caches were reused successfully.
+
+The wider 16-example benchmark smoke exposed six additional valid SQLite labels
+using legacy double-quoted strings. Supervision now normalizes only unresolved,
+unqualified quoted labels after scope checks and verifies original/normalized
+results against SQLite. Raw records remain unchanged; predicted IR still rejects
+unknown identifiers. All six now reconstruct and ground successfully; normalized
+SQL also supplies verifier positives/mutations. Exact cases and execution proof:
+`verification/canonical-sqlite-labels.json`. This is coverage, not learned accuracy.
+See [current real-data CI runs](https://github.com/Vtheonly/nl2sql_engine/actions/workflows/train-cpu-smoke.yml).
 
 ## Deployment and branch gates
 
