@@ -13,8 +13,8 @@ This records engineering verification and the limits of the current model eviden
   their names/reasons are recorded in `verification/retired-v1-tests.json`, with
   historical source preserved in Git. Test counts are not directly comparable to
   the earlier V1+V2 suite.
-- Local full regression: 240 passing tests after the final export/configuration
-  checks; three dependency deprecation warnings. CI repeats full checks on Python
+- Local full regression: 241 passing tests with both Transformers 4.57.3 and
+  5.20.2. Dependency deprecation warnings remain. CI repeats full checks on Python
   3.10 and 3.12, including actual neural optimization and SQL execution.
 - Block attention matches full attention outputs and gradients. A 540-node schema
   keeps all nodes in neural memory. Explicit default bounds are 16,384 schema
@@ -75,7 +75,12 @@ All compatible benchmark caches were reused successfully.
 
 ## Deployment and branch gates
 
-The merged main workflow runs regression and actual neural optimization before
+PR #1 merged all development history into main. Both superseded remote branches
+were deleted successfully after the merged-code regression and optimization jobs
+passed on Python 3.10 and 3.12:
+https://github.com/Vtheonly/nl2sql_engine/actions/runs/47457425364
+
+The main workflow runs regression and actual neural optimization before
 removing the two superseded development refs. Deletion first verifies ancestry and
 uses an atomic push with expected-SHA leases, preserving all merged history and
 refusing to delete branches that gained unmerged commits.

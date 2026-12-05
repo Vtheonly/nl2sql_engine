@@ -15,7 +15,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 import sqlglot
 from sqlglot import exp
-from transformers import AutoTokenizer
+from nl2sql.utils.hf_compat import load_tokenizer
 from nl2sql.artifacts.store import atomic_json,fingerprint,inventory,code_versions,dependency_versions
 from nl2sql.models.encoder import load_backbone,load_legacy_encoder
 from nl2sql.training.loop import TrainingLoop
@@ -94,7 +94,7 @@ class V2Trainer:
             if (self.root/'model/v2.json').exists():
                 self.model=NeuralParser.from_pretrained(self.root/'model',allow_grammar_migration=True)
                 self.loaded_existing_model=True
-                self.tokenizer=AutoTokenizer.from_pretrained(self.root/'model/tokenizer')
+                self.tokenizer=load_tokenizer(str(self.root/'model/tokenizer'))
             else:
                 v1_linker=Path(self.cfg.training.output_dir).parent/'artifacts/linker'
                 if (v1_linker/'linker_weights.pt').exists():
@@ -105,7 +105,7 @@ class V2Trainer:
                 else:
                     source=self.cfg.models.encoder_model_id
                     self.model=NeuralParser(load_backbone(source),hidden=self.cfg.models.hidden_size,heads=self.cfg.models.attention_heads,dropout=self.cfg.models.dropout,attention_chunk_size=self.cfg.models.attention_chunk_size)
-                    self.tokenizer=AutoTokenizer.from_pretrained(source,use_fast=True)
+                    self.tokenizer=load_tokenizer(source,use_fast=True,config=self.model.encoder.config)
         origin=self.root/'encoder-origin.json'
         if origin.exists():
             self.encoder_origin=json.loads(origin.read_text())
@@ -192,7 +192,7 @@ class V2Trainer:
                 shutil.copytree(remote,self.root,dirs_exist_ok=True)
                 if (self.root/'model/v2.json').exists():
                     self.model=NeuralParser.from_pretrained(self.root/'model').to(self.model.device)
-                    self.tokenizer=AutoTokenizer.from_pretrained(self.root/'model/tokenizer')
+                    self.tokenizer=load_tokenizer(str(self.root/'model/tokenizer'))
 
     def train(self,train_records,val_records,stage='parser'):
         if set(r.db_id for r in train_records)&set(r.db_id for r in val_records):

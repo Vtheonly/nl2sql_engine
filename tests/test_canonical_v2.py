@@ -240,3 +240,24 @@ def test_graph_policy_is_not_copied_per_beam(tmp_path):
     assert other.bundle is bundle and other.table_nodes is state.table_nodes
     other.advance(ACTION_ID['FIELD:expressions'])
     assert 'field' not in state.stack[-1]
+
+
+def test_pretrained_legacy_bert_metadata_loads_actual_weights_without_mutating_source(tmp_path):
+    from nl2sql.models.encoder import load_backbone
+    from nl2sql.utils.hf_compat import load_tokenizer
+    model,tok,*_=tiny_model(tmp_path)
+    source=tmp_path/'models--prajjwal1--bert-tiny/snapshots/revision'
+    model.encoder.save_pretrained(source);tok.save_pretrained(source)
+    config_path=source/'config.json'
+    raw=json.loads(config_path.read_text());raw.pop('model_type');raw.pop('architectures',None)
+    original=json.dumps(raw);config_path.write_text(original)
+    encoder=load_backbone(str(source))
+    tokenizer=load_tokenizer(str(source),config=encoder.config)
+    assert len(tokenizer)==model.encoder.config.vocab_size
+    assert tokenizer.convert_tokens_to_ids('show')==5
+    for name,weight in model.encoder.state_dict().items():
+        torch.testing.assert_close(weight,encoder.state_dict()[name])
+    assert config_path.read_text()==original
+    unknown=tmp_path/'unknown';unknown.mkdir();(unknown/'config.json').write_text(original)
+    with pytest.raises(ValueError,match='explicit architecture'):
+        load_backbone(str(unknown))

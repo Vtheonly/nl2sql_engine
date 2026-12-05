@@ -7,6 +7,9 @@ on:
     paths:
       - '.github/workflows/train-cpu-smoke.yml'
       - 'scripts/train_cpu_smoke.py'
+      - 'src/**'
+      - 'configs/**'
+      - 'pyproject.toml'
 
 permissions:
   contents: read

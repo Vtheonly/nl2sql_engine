@@ -12,7 +12,7 @@ Notebook, CLI, Python pipeline and authenticated server share the same V2 model.
 | V2-P3 | Recursive and composed query data / grammar | Implemented for the tested grammar | Six database families with independent Python result oracles, disjoint splits, cycles, nested/self joins, windows and composed recursion; learned held-out accuracy remains a training/evaluation gate |
 | V2-P4 | Executable semantic negatives, neural verification, calibrated abstention | Implemented | Real CPU training; no feasible high-accuracy policy in the tiny run, so the runtime abstains |
 | V2-P5 | One V2 pipeline/server/notebook/CLI, DDL/JSON registration, permissions and component resume | Implemented | Deleted V1 classifier/heads/fallbacks; public-entry-point, registration, scope/policy and source-weight tests |
-| V2-P6 | Local and GitHub verification; consolidate into main | Local verification complete; CI gates merge/cleanup | Two Python versions, real optimization and benchmark smoke. Main-only cleanup checks ancestry and uses atomic ref leases |
+| V2-P6 | Local and GitHub verification; consolidate into main | Merged into main; both superseded branches deleted | Python 3.10/3.12 regression and neural optimization passed; main-only cleanup checked ancestry and atomic ref leases. Real-data smoke repeats on source/config changes |
 | V2-P7 | Full training, advanced feature breadth and deployment acceptance | Open | See explicit remaining work below |
 
 ## Fixed during canonical consolidation

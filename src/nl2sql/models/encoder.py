@@ -1,7 +1,7 @@
 """Shared Transformer encoder loading and compatible legacy weight transfer."""
 from pathlib import Path
 import torch
-from transformers import AutoConfig,AutoModel
+from transformers import AutoConfig,AutoModel,PretrainedConfig
 from nl2sql.utils.hf_compat import load_tokenizer
 
 
@@ -9,7 +9,19 @@ def load_backbone(source):
     # A configured pretrained source must contain weights. Config-only random
     # initialization is reserved for explicit model construction in tests and IR
     # artifact reconstruction, never a silent fallback in the training pipeline.
-    return AutoModel.from_pretrained(source)
+    raw, _ = PretrainedConfig.get_config_dict(source)
+    if raw.get("model_type"):
+        config = AutoConfig.from_pretrained(source)
+    else:
+        # This published BERT archive predates model_type. Recognize its exact
+        # identity (or an explicit BERT architecture), never infer arbitrary
+        # models from hidden sizes or silently use random weights.
+        legacy_bert = str(source) == "prajjwal1/bert-tiny" or "models--prajjwal1--bert-tiny" in Path(source).parts
+        explicit_bert = raw.get("architectures") == ["BertModel"]
+        if not (legacy_bert or explicit_bert):
+            raise ValueError("Encoder config lacks model_type; supply explicit architecture metadata")
+        config = AutoConfig.for_model("bert", **raw)
+    return AutoModel.from_pretrained(source, config=config)
 
 
 def load_legacy_encoder(path):
