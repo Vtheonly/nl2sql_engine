@@ -41,10 +41,48 @@ jobs:
           python -m pip check
       - name: Run full regression suite
         run: python -m pytest -ra --strict-markers --junitxml=pytest-results.xml
+      - name: Optimize and decode the actual V2 neural parser on CPU
+        run: python scripts/train_v2_smoke.py --steps 200 --output workspace/v2-smoke
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pytest-python-${{ matrix.python-version }}
-          path: pytest-results.xml
+          path: |
+            pytest-results.xml
+            workspace/v2-smoke/report.json
           if-no-files-found: ignore
+
+  consolidate-branches:
+    name: Remove fully merged superseded branches
+    needs: regression
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Delete only merged legacy development refs with leases
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*'
+          leases=()
+          deletions=()
+          for branch in work/hf-persistent-training work/neural-compositional-v2; do
+            remote="refs/remotes/origin/$branch"
+            if git show-ref --verify --quiet "$remote"; then
+              expected=$(git rev-parse "$remote")
+              if ! git merge-base --is-ancestor "$expected" HEAD; then
+                echo "::error::Preserving $branch because it contains work not merged into this main commit."
+                exit 1
+              fi
+              leases+=("--force-with-lease=refs/heads/$branch:$expected")
+              deletions+=(":refs/heads/$branch")
+            fi
+          done
+          if [ "${#deletions[@]}" -gt 0 ]; then
+            git push --atomic "${leases[@]}" origin "${deletions[@]}"
+          fi

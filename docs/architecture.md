@@ -1,29 +1,52 @@
-# Architecture
+# Canonical V2 architecture
 
-| Layer | Module | Role |
-| --- | --- | --- |
-| 0 | `nl2sql.db.introspect` | SQLAlchemy introspection, FK inference, schema caching with DDL-hash invalidation |
-| 1 | `nl2sql.db.value_index` | Persistent FTS5 distinct-value index for literal grounding (Unicode-aware) |
-| 2 | `nl2sql.retrieval` | Hybrid BM25 + dense (column-level, max-pooled) table retrieval with 1-hop FK expansion |
-| 2 | `nl2sql.models.schema_linker` | ModernBERT table/column multi-head pruning |
-| 3 | `nl2sql.engine` | Skeleton-keyed template cache (RBAC/dialect/evidence-safe) |
-| 4 | `nl2sql.models.structured_parser` | Supervised query-plan classifier and typed schema/value binding |
-| 5 | `nl2sql.compiler.sql_compiler` | SQLGlot validation, join synthesis (alias-aware), RBAC, fan-out guard |
-| 6 | `nl2sql.evaluation.evaluator` | Read-only SQLite execution (`PRAGMA query_only`, statement gate, timeouts) |
-| 7 | `nl2sql.models.verifier` | ModernBERT selective correctness scorer with fitted temperature |
+There is one semantic implementation: `nl2sql.v2.model.NeuralParser`. The public
+`NL2SQLPipeline`, CLI, notebook and `NL2SQLEngine` use it directly. Versioned `v2`
+module paths are implementation names, not an alternative architecture selector.
 
-## Structured parser
+1. The shared Transformer encodes question tokens and table/column metadata.
+2. Sparse typed graph messages encode contains/belongs/PK/FK/inferred relationships.
+3. Relation-aware schema attention and bidirectional question/schema attention
+   process all visible nodes in blocks. No fixed top-k removes schema elements.
+4. Learned gates and a retrieval scorer fuse contextual, relational, lexical and
+   dense features. The scores affect decoder memory and receive supervised losses.
+5. A compact recurrent decoder attends to question, schema and previous tree states.
+   It predicts grammar productions and dynamic identifier/value pointers.
+6. Typed field masks prevent invalid AST child types. Binding-first actions make
+   table aliases visible before columns; scope masks constrain column identity,
+   CTE references and correlated outer references.
+7. A versioned IR and SQLGlot qualify/compile the tree, validate permitted relations
+   and columns, and reject writes, unsafe functions and multi-statement input.
+8. Bounded read-only execution supplies evidence. Shared semantic verifier and
+   confidence heads rank executable candidates. Held-out temperature fitting and
+   an explicit selective-risk policy determine whether to answer or abstain.
 
-Training abstracts labeled SQLite SELECT statements into a catalog of query plans. Table names, column names, comparison literals and multi-row limits become typed slots. A linear classifier scores catalog entries from hashed words and word pairs in the question and evidence. The default catalog holds up to 256 plans plus an abstention class. With 2,048 features, a full default head contains 526,593 trainable parameters. Retrieval, linking and verification have their own weights.
+All nine AI responsibilities have trainable paths in this shared architecture;
+they do not require nine separate encoders. Deterministic normalization and SQL
+safety are not substitutes for learned natural-language interpretation.
 
-At inference the parser ranks plans, considers tables returned by the linker, binds joins to schema edges and binds predicate values to value-index matches. SQLGlot builds SQL from typed nodes. The compiler validates the result, the executor checks it, and the verifier can score it. An untrained parser returns no candidates. Encoder models handle retrieval, linking and verification.
+## Memory and limits
 
-### Coverage and evaluation
+Block attention computes each query block against every key. It avoids allocating
+one full schema-by-schema attention matrix; checkpointing recomputes blocks during
+backpropagation. Default explicit bounds are 16,384 schema nodes, 65,536 dynamic
+candidates, 512 question tokens and 2,048 decoding actions. Exceeding a bound is
+reported rather than silently truncating a schema. These bounds are configurable;
+T4 VRAM and throughput must still be measured on real runs.
 
-The initial catalog supports a single SELECT scope, up to four distinct tables, equality joins and column-to-literal comparisons. Projection, aggregation, grouping, ordering, and many scalar column expressions survive abstraction. Self-joins, nested SELECTs, set operations, ambiguous column references and unsupported literal expressions are excluded. An unsupported training label or unseen validation plan is assigned to the abstention class. The classifier can still misclassify a question. Inspect execution accuracy and abstention on held-out databases alongside plan coverage.
+Schema embeddings are cached only for fixed inference weights. Training keeps
+activations online. Sparse graph edges distinguish declared foreign keys from
+inferred relationships; a graph cycle never creates a recursive SQL query by itself.
 
-Catalogs and schema-name priors are derived from the training split. Validation questions do not add plans. The ranker, catalog fingerprint and binding metadata travel together. Old decoder weights and optimizer state are incompatible. Keep historical run directories and start a fresh structured run.
+## Persistence and migrations
 
-### Efficiency comparison
+ArtifactCache and HubStore are the single persistence path. Reviewed unchanged
+schema/record transforms retain their pre-consolidation keys; future transformation
+edits change their fingerprints. Raw/processed data is not invalidated by parser
+changes. Changed parser components can warm-start compatible tensors while old
+checkpoints are archived and incompatible optimizer state is reset. Missing or
+untrained semantic weights never select another SQL implementation.
 
-Use the same held-out questions, schema context, SQL execution policy, hardware, concurrency and warm-up for the structured engine and a separately measured 0.5B chatbot. Report execution accuracy on all questions, coverage and accuracy among answered questions, p50/p95 latency, peak process RAM, peak VRAM and total artifact bytes. Include all encoders in the structured-engine figures and state each system's precision. A head-to-head result is still pending.
+Six synthetic database families supply independently checked recursive/compositional training and held-out examples, with cycles and disjoint splits. They are supervised data, not inference templates.
+
+See the task registry for empirical acceptance gates and feature limitations.

@@ -1,0 +1,547 @@
+{
+  "parameters": {
+    "unique": 5316005,
+    "trainable": 5316005,
+    "components": {
+      "encoder": 4385920,
+      "projection": 16512,
+      "graph": 18177,
+      "relation_bias": 36,
+      "schema_attention": 66048,
+      "q_to_s": 66048,
+      "s_to_q": 66048,
+      "fusion": 49280,
+      "fusion_norm": 256,
+      "retrieval": 49665,
+      "actions": 31744,
+      "terminal_symbols": 39424,
+      "decoder": 246528,
+      "decoder_q": 66048,
+      "decoder_s": 66048,
+      "decoder_tree": 66048,
+      "production": 31992,
+      "pointer": 16384,
+      "span_start": 129,
+      "span_end": 129,
+      "verifier": 33537,
+      "confidence": 4
+    },
+    "shared_encoder": true
+  },
+  "coverage": {
+    "train": {
+      "total": 8,
+      "ir_representable": 8,
+      "grounded_targets": 8,
+      "coverage": 1.0,
+      "unsupported_by_reason": {},
+      "failures": []
+    },
+    "val": {
+      "total": 8,
+      "ir_representable": 8,
+      "grounded_targets": 8,
+      "coverage": 1.0,
+      "unsupported_by_reason": {},
+      "failures": []
+    }
+  },
+  "verifier-data": {
+    "train": 35,
+    "val": 30,
+    "train_positive": 8.0
+  },
+  "calibration": {
+    "brier": 0.19966577002527774,
+    "ece": 0.010610966577223269,
+    "risk_coverage": [
+      {
+        "threshold": 0.29519873279346337,
+        "coverage": 0.03333333507180214,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.29486899904366115,
+        "coverage": 0.06666667014360428,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.29034579434828,
+        "coverage": 0.10000000149011612,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.290052763025507,
+        "coverage": 0.13333334028720856,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.2876196770206786,
+        "coverage": 0.1666666716337204,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.28723106111973834,
+        "coverage": 0.20000000298023224,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.2870962248486682,
+        "coverage": 0.23333333432674408,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.285539967145187,
+        "coverage": 0.2666666805744171,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.28358968007331437,
+        "coverage": 0.30000001192092896,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.2831477814174242,
+        "coverage": 0.3333333432674408,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.2831232606396532,
+        "coverage": 0.36666667461395264,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.28174793698301737,
+        "coverage": 0.4000000059604645,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.274563492636699,
+        "coverage": 0.4333333373069763,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.27447101927243067,
+        "coverage": 0.46666666865348816,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.2744333298222628,
+        "coverage": 0.5,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.2743034843211489,
+        "coverage": 0.5333333611488342,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.2742913306980269,
+        "coverage": 0.5666666626930237,
+        "risk": 1.0
+      },
+      {
+        "threshold": 0.27427794217638796,
+        "coverage": 0.6000000238418579,
+        "risk": 0.9444444444444444
+      },
+      {
+        "threshold": 0.27412904221087847,
+        "coverage": 0.6333333253860474,
+        "risk": 0.8947368421052632
+      },
+      {
+        "threshold": 0.27399735499848454,
+        "coverage": 0.6666666865348816,
+        "risk": 0.85
+      },
+      {
+        "threshold": 0.27367729224934123,
+        "coverage": 0.699999988079071,
+        "risk": 0.8095238095238095
+      },
+      {
+        "threshold": 0.27360626957359296,
+        "coverage": 0.7333333492279053,
+        "risk": 0.8181818181818181
+      },
+      {
+        "threshold": 0.266678718517638,
+        "coverage": 0.7666666507720947,
+        "risk": 0.782608695652174
+      },
+      {
+        "threshold": 0.26660864967969383,
+        "coverage": 0.800000011920929,
+        "risk": 0.7916666666666666
+      },
+      {
+        "threshold": 0.26622461464114106,
+        "coverage": 0.8333333134651184,
+        "risk": 0.76
+      },
+      {
+        "threshold": 0.26616754418695604,
+        "coverage": 0.8666666746139526,
+        "risk": 0.7692307692307692
+      },
+      {
+        "threshold": 0.26615970469601763,
+        "coverage": 0.8999999761581421,
+        "risk": 0.7777777777777778
+      },
+      {
+        "threshold": 0.2660835265842416,
+        "coverage": 0.9333333373069763,
+        "risk": 0.75
+      },
+      {
+        "threshold": 0.2646026551073356,
+        "coverage": 0.9666666388511658,
+        "risk": 0.7586206896551724
+      },
+      {
+        "threshold": 0.26449114748582886,
+        "coverage": 1.0,
+        "risk": 0.7333333333333334
+      }
+    ],
+    "examples": 30,
+    "temperature": 1.1910076395707736,
+    "threshold": 1.0,
+    "target_accuracy": 0.95,
+    "min_answers": 20,
+    "policy_feasible": false,
+    "scope": "held-out candidates; database-level generalization must be measured separately",
+    "metrics_scope": "temperature fitting set; independent calibration reliability not established"
+  },
+  "parser_history": [
+    {
+      "stage": "v2_parser",
+      "epoch": 1,
+      "global_step": 2,
+      "train_loss": 7.8875,
+      "val_loss": 7.28576,
+      "lr": 5e-06,
+      "is_best": true,
+      "resources": {
+        "ram_rss_mb": 634.2,
+        "cpu_percent": 13.4,
+        "ram_available_mb": 7409.9,
+        "ram_percent": 25.7,
+        "disk_free_gb": 5.05
+      }
+    }
+  ],
+  "verifier_history": [
+    {
+      "stage": "v2_verifier",
+      "epoch": 1,
+      "global_step": 9,
+      "train_loss": 1.23683,
+      "val_loss": 1.25998,
+      "lr": 5e-06,
+      "is_best": true,
+      "resources": {
+        "ram_rss_mb": 586.2,
+        "cpu_percent": 11.3,
+        "ram_available_mb": 7512.3,
+        "ram_percent": 24.6,
+        "disk_free_gb": 4.87
+      }
+    }
+  ],
+  "offline_optimization": {
+    "parameters": {
+      "unique": 105893,
+      "trainable": 105893,
+      "components": {
+        "encoder": 26752,
+        "projection": 1056,
+        "graph": 1473,
+        "relation_bias": 36,
+        "schema_attention": 4224,
+        "q_to_s": 4224,
+        "s_to_q": 4224,
+        "fusion": 3104,
+        "fusion_norm": 64,
+        "retrieval": 3201,
+        "actions": 7936,
+        "terminal_symbols": 9856,
+        "decoder": 15552,
+        "decoder_q": 4224,
+        "decoder_s": 4224,
+        "decoder_tree": 4224,
+        "production": 8184,
+        "pointer": 1024,
+        "span_start": 33,
+        "span_end": 33,
+        "verifier": 2241,
+        "confidence": 4
+      },
+      "shared_encoder": true
+    },
+    "steps": 160,
+    "initial_loss": 7.375576019287109,
+    "final_loss": 1.5679513216018677,
+    "seconds": 25.311385802999894,
+    "decoded_sql": "SELECT \"a0\".\"name\" AS \"name\" FROM \"people\" AS \"a0\" WHERE \"a0\".\"id\" = 2",
+    "execution_correct": true,
+    "save_load_equivalent": true,
+    "training_examples": 1,
+    "held_out_accuracy": null,
+    "scope": "single-example optimization proof; no generalization claim"
+  },
+  "equal_sample_evaluation": {
+    "v1": {
+      "val": {
+        "dataset_name": "v1_val",
+        "total_examples": 8,
+        "executable_rate": 0.0,
+        "execution_accuracy": 0.0,
+        "exact_match": 0.0,
+        "r_ves": 0.0,
+        "schema_table_recall": 0.0,
+        "p50_latency_ms": 25.53061449998495,
+        "p95_latency_ms": 28.48583349996261,
+        "throughput_qps": 40.755936629460955,
+        "abstention_rate": 1.0,
+        "selective_execution_accuracy": 0.0,
+        "verifier_auroc": null,
+        "by_difficulty": {
+          "unknown": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "by_source": {
+          "spider_train": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "resource_stats": {
+          "ram_rss_mb": 629.8,
+          "cpu_percent": 22.8,
+          "ram_available_mb": 7068.7,
+          "ram_percent": 29.1,
+          "disk_free_gb": 4.46
+        },
+        "unsupported_reasons": {
+          "Low verifier confidence or failed execution.": 8
+        },
+        "confidence_metrics": {
+          "brier": 0.1103986275,
+          "ece": 0.32857500000000006,
+          "risk_coverage": [
+            {
+              "threshold": 0.3966,
+              "coverage": 0.125,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.3882,
+              "coverage": 0.25,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.3584,
+              "coverage": 0.375,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.343,
+              "coverage": 0.5,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.3101,
+              "coverage": 0.625,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.3082,
+              "coverage": 0.75,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.2795,
+              "coverage": 0.875,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.2446,
+              "coverage": 1.0,
+              "risk": 1.0
+            }
+          ],
+          "examples": 8
+        }
+      },
+      "test": {
+        "dataset_name": "v1_test",
+        "total_examples": 8,
+        "executable_rate": 0.0,
+        "execution_accuracy": 0.0,
+        "exact_match": 0.0,
+        "r_ves": 0.0,
+        "schema_table_recall": 0.0,
+        "p50_latency_ms": 28.50319449999006,
+        "p95_latency_ms": 34.380676849923475,
+        "throughput_qps": 34.209571744928994,
+        "abstention_rate": 1.0,
+        "selective_execution_accuracy": 0.0,
+        "verifier_auroc": null,
+        "by_difficulty": {
+          "unknown": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "by_source": {
+          "spider_dev": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "resource_stats": {
+          "ram_rss_mb": 630.4,
+          "cpu_percent": 23.6,
+          "ram_available_mb": 7068.3,
+          "ram_percent": 29.1,
+          "disk_free_gb": 4.46
+        },
+        "unsupported_reasons": {
+          "Low verifier confidence or failed execution.": 4,
+          "Ambiguous top candidates with insufficient margin.": 4
+        },
+        "confidence_metrics": {
+          "brier": 0.20898316374999998,
+          "ece": 0.3697375,
+          "risk_coverage": [
+            {
+              "threshold": 0.7079,
+              "coverage": 0.125,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.7029,
+              "coverage": 0.25,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.5867,
+              "coverage": 0.375,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.4693,
+              "coverage": 0.5,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.3145,
+              "coverage": 0.625,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.1029,
+              "coverage": 0.75,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.0374,
+              "coverage": 0.875,
+              "risk": 1.0
+            },
+            {
+              "threshold": 0.0363,
+              "coverage": 1.0,
+              "risk": 1.0
+            }
+          ],
+          "examples": 8
+        }
+      }
+    },
+    "v2": {
+      "val": {
+        "dataset_name": "val_no_evidence",
+        "total_examples": 8,
+        "executable_rate": 0.0,
+        "execution_accuracy": 0.0,
+        "exact_match": 0.0,
+        "r_ves": 0.0,
+        "schema_table_recall": 0.0,
+        "p50_latency_ms": 7226.982431999886,
+        "p95_latency_ms": 7805.692772300005,
+        "throughput_qps": 0.1360151827023859,
+        "abstention_rate": 1.0,
+        "selective_execution_accuracy": 0.0,
+        "verifier_auroc": null,
+        "by_difficulty": {
+          "unknown": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "by_source": {
+          "spider_train": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "resource_stats": {
+          "ram_rss_mb": 530.5,
+          "cpu_percent": 10.7,
+          "ram_available_mb": 7589.9,
+          "ram_percent": 23.9,
+          "disk_free_gb": 4.46
+        },
+        "unsupported_reasons": {
+          "no_valid_v2_candidate": 8
+        },
+        "confidence_metrics": {}
+      },
+      "test": {
+        "dataset_name": "test_no_evidence",
+        "total_examples": 8,
+        "executable_rate": 0.0,
+        "execution_accuracy": 0.0,
+        "exact_match": 0.0,
+        "r_ves": 0.0,
+        "schema_table_recall": 0.0,
+        "p50_latency_ms": 7578.023177999967,
+        "p95_latency_ms": 8028.223842149919,
+        "throughput_qps": 0.13377462329497225,
+        "abstention_rate": 1.0,
+        "selective_execution_accuracy": 0.0,
+        "verifier_auroc": null,
+        "by_difficulty": {
+          "unknown": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "by_source": {
+          "spider_dev": {
+            "total": 8.0,
+            "execution_accuracy": 0.0
+          }
+        },
+        "resource_stats": {
+          "ram_rss_mb": 532.5,
+          "cpu_percent": 12.7,
+          "ram_available_mb": 7570.6,
+          "ram_percent": 24.0,
+          "disk_free_gb": 4.46
+        },
+        "unsupported_reasons": {
+          "no_valid_v2_candidate": 8
+        },
+        "confidence_metrics": {}
+      }
+    },
+    "conditions": "same 8 validation and 8 test records; one training epoch; compact pretrained bert-tiny; no oracle evidence; no injected row limit; all abstentions retained"
+  }
+}

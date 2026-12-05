@@ -134,12 +134,8 @@ def make_engine_config(
             timeout_sec=30,
         ),
         models=ModelConfig(
-            embedder_model_id=str(tiny_modernbert),
-            linker_model_id=str(tiny_modernbert),
-            verifier_model_id=str(tiny_modernbert),
-            linker_max_length=256,
-            verifier_max_length=256,
-            num_return_candidates=2,
+            encoder_model_id=str(tiny_modernbert),
+            hidden_size=32,attention_heads=2,num_return_candidates=2,
         ),
         training=TrainingConfig(
             stage=stage,

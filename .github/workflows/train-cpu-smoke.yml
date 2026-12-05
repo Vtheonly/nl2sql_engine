@@ -47,8 +47,10 @@ jobs:
           name: cpu-smoke-report
           path: |
             cpu-smoke.log
-            workspace/cpu-smoke/report.json
-            workspace/cpu-smoke/run/config_snapshot.yaml
-            workspace/cpu-smoke/run/eval/*.json
+            workspace/cpu-smoke/runs/structured_v2/config_snapshot.yaml
+            workspace/cpu-smoke/runs/structured_v2/neural_v2/coverage.json
+            workspace/cpu-smoke/runs/structured_v2/neural_v2/parameters.json
+            workspace/cpu-smoke/runs/structured_v2/neural_v2/calibration.json
+            workspace/cpu-smoke/runs/structured_v2/neural_v2/evaluation/**/*.json
           if-no-files-found: warn
           retention-days: 7

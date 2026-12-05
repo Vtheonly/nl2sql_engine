@@ -30,6 +30,13 @@ def _read_json(path: str | Path) -> dict:
         return json.load(f)
 
 
+def _model_inputs(tokenizer, model_id_or_path):
+    config = Path(model_id_or_path) / "config.json"
+    if config.is_file() and _read_json(config).get("model_type") == "modernbert":
+        tokenizer.model_input_names = [x for x in tokenizer.model_input_names if x != "token_type_ids"]
+    return tokenizer
+
+
 def _to_added_token(value: Any, added_token_cls) -> Any:
     """Converts a JSON dict entry into an ``AddedToken``; passes other values through."""
     if not isinstance(value, dict):
@@ -64,7 +71,7 @@ def load_tokenizer(model_id_or_path: str, **kwargs):
     from transformers import AddedToken, AutoTokenizer
 
     try:
-        return AutoTokenizer.from_pretrained(model_id_or_path, **kwargs)
+        return _model_inputs(AutoTokenizer.from_pretrained(model_id_or_path, **kwargs), model_id_or_path)
     except TypeError as exc:
         if _BINDING_ERROR not in str(exc):
             raise
@@ -87,6 +94,6 @@ def load_tokenizer(model_id_or_path: str, **kwargs):
     except Exception:  # noqa: BLE001 - decoder merge is best-effort
         pass
 
-    return AutoTokenizer.from_pretrained(
+    return _model_inputs(AutoTokenizer.from_pretrained(
         model_id_or_path, **kwargs, added_tokens_decoder=decoder
-    )
+    ), model_id_or_path)

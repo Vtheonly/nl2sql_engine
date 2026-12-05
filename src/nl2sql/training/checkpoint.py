@@ -22,6 +22,7 @@ class CheckpointManager:
         self.ckpt_root = self.run_dir / "checkpoints"
         self.ckpt_root.mkdir(parents=True, exist_ok=True)
         self.keep_last_k = keep_last_k
+        self.on_save = None
 
     def save(
         self,
@@ -68,12 +69,14 @@ class CheckpointManager:
             "metrics_history": metrics_history,
         }
         torch.save(payload, tmp_dir / "trainer_state.pt")
+        from nl2sql.artifacts.store import digest
         (tmp_dir / "meta.json").write_text(
             json.dumps(
                 {
                     "stage": stage, "epoch": epoch, "batch_idx_in_epoch": int(batch_idx_in_epoch),
                     "global_step": global_step,
                     "best_metric": best_metric, "patience_left": patience_left,
+                    "sha256": digest(tmp_dir / "trainer_state.pt"),
                 },
                 indent=2,
             ),
@@ -96,6 +99,8 @@ class CheckpointManager:
             shutil.copytree(step_dir, best_dir)
 
         self._prune_old(stage)
+        if self.on_save:
+            self.on_save(stage, step_dir)
         return step_dir
 
     def _prune_old(self, stage: str) -> None:
@@ -138,6 +143,11 @@ class CheckpointManager:
                     p, meta.get("stage"), stage,
                 )
                 return None
+            if meta.get("sha256"):
+                from nl2sql.artifacts.store import digest
+                if digest(p / "trainer_state.pt") != meta["sha256"]:
+                    logger.warning("Checkpoint checksum mismatch: %s", p)
+                    return None
         return p
 
     def load(
@@ -160,3 +170,4 @@ class CheckpointManager:
         if payload.get("rng_state"):
             restore_rng_state(payload["rng_state"])
         return payload
+

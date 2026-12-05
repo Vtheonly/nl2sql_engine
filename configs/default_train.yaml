@@ -7,49 +7,45 @@ data:
   use_bird: true
   use_bird_filtered_train: true
   use_spider: false
-  spider_db_zip: null
-  spider_db_url: null
+  use_compositional_data: true
   val_ratio_by_db: 0.15
-  schema_perturbation_prob: 0.35
   max_distinct_values_per_col: 10000
   timeout_sec: 120
 
 models:
-  embedder_model_id: BAAI/bge-small-en-v1.5
-  linker_model_id: answerdotai/ModernBERT-base
-  parser_max_plans: 256
-  verifier_model_id: answerdotai/ModernBERT-base
-  linker_max_length: 4096
-  verifier_max_length: 1024
-  linker_recall_pos_weight: 3.0
-  linker_threshold: 0.30
+  encoder_model_id: answerdotai/ModernBERT-base
+  hidden_size: 128
+  attention_heads: 4
+  attention_chunk_size: 64
+  max_schema_nodes: 16384
+  max_candidates: 65536
+  max_actions: 2048
   num_return_candidates: 4
-  abstention_threshold: 0.45
-  abstention_margin: 0.05
+  calibration_target_accuracy: 0.95
+  calibration_min_answers: 20
 
 training:
-  stage: parser # embedder | linker | parser | verifier | all
-  output_dir: ./workspace/runs/exp01
+  stage: all # parser | verifier | calibration | all | prepare
+  output_dir: ./workspace/runs/structured_v2
   epochs: 5
-  batch_size: 8
+  batch_size: 1
   grad_accum_steps: 4
   learning_rate: 5.0e-5
   weight_decay: 0.01
   warmup_ratio: 0.06
   max_grad_norm: 1.0
-  mixed_precision: bf16 # no | fp16 | bf16
-  eval_every_epochs: 1
+  mixed_precision: fp16 # CUDA T4; CPU automatically uses fp32
   save_every_steps: 250
   keep_last_k_checkpoints: 3
   early_stopping_patience: 3
-  resume_from: auto # null | auto | explicit path
-  num_workers: 2
-  gradient_checkpointing: false # true cuts activation memory for 4096-token ModernBERT training
+  resume_from: auto
+  num_workers: 0
+  gradient_checkpointing: true
 
 hub:
-  enabled: false
+  enabled: false # notebook/Colab CLI enable private HF persistence by default
   repo_id: null
   private: true
-  push_checkpoints: false
+  push_checkpoints: true
   push_final_models: true
   push_eval_reports: true

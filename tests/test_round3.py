@@ -3,7 +3,6 @@ shuffles, batched verifier mining, CTE fan-out rewriting, multi-dialect EXPLAIN
 dry-run, composite PKs, FK-inference guards, low-cardinality value indexing,
 thread-local OR-batched FTS probing, column-vector caching, the StructCBR query-log
 miner, and checkpoint stage validation."""
-from __future__ import annotations
 
 import json
 import sqlite3
@@ -11,20 +10,13 @@ from pathlib import Path
 
 import pytest
 import torch
-from sqlalchemy import create_engine
 
-from nl2sql.compiler.sql_compiler import compile_and_validate_sql
 from nl2sql.datasets.prepare import ExampleRecord, build_db_caches, extract_gold_schema_targets
 from nl2sql.db.introspect import introspect_database
-from nl2sql.db.query_log_miner import (
-    apply_dbt_descriptions,
-    enrich_bundle_from_logs,
-    mine_join_edges_from_logs,
-)
+from nl2sql.db.query_log_miner import apply_dbt_descriptions, enrich_bundle_from_logs, mine_join_edges_from_logs
 from nl2sql.db.value_index import ValueIndex
-from nl2sql.retrieval.schema_retriever import HybridSchemaRetriever, _TABLE_CACHE_MAX
 from nl2sql.training.checkpoint import CheckpointManager
-from nl2sql.training.trainer import NL2SQLTrainer, _build_wsd_scheduler
+from nl2sql.training.loop import TrainingLoop as NL2SQLTrainer, _build_wsd_scheduler
 
 from conftest import WAREHOUSE_DDL, create_sqlite, make_engine_config
 
@@ -78,26 +70,6 @@ def test_wsd_scheduler_warmup_stable_decay_never_zero():
     assert lrs[100] == pytest.approx(0.1, abs=1e-6)  # decay floor, never 0.0
     assert lrs[109] == pytest.approx(0.1)  # extension plateau beyond the horizon
     assert all(lr > 0.0 for lr in lrs[1:])
-
-
-def test_wsd_default_used_by_trainer_and_cosine_still_selectable(tmp_path, tiny_modernbert_dir, training_setup):
-    records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="parser")
-    assert cfg.training.lr_schedule == "wsd"
-    trainer = NL2SQLTrainer(cfg)
-    res = trainer.train_parser(records, records, caches)
-    # WSD ends at its LR floor, never at zero -- multi-day/multi-account
-    # extensions keep learning.
-    assert res["history"][0]["lr"] > 0
-
-    cfg2 = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="parser")
-    cfg2.training.output_dir = tmp_path / "run_cosine"
-    cfg2.training.lr_schedule = "cosine"
-    trainer2 = NL2SQLTrainer(cfg2)
-    res2 = trainer2.train_parser(records, records, caches)
-    # The fixed-horizon cosine reaches exactly 0.0 at its planned horizon -- the
-    # very failure mode WSD exists to avoid (comparative demonstration).
-    assert res2["history"][0]["lr"] == 0.0
 
 
 # --------------------------------------------------------------------------
@@ -208,91 +180,10 @@ def test_checkpoint_meta_records_batch_idx_and_stage_guard(tmp_path: Path):
 # Batched verifier mining
 # --------------------------------------------------------------------------
 
-def test_mining_batch_size_splits_into_chunks_without_changing_output(tmp_path, tiny_modernbert_dir, monkeypatch, training_setup):
-    records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="verifier")
-    cfg.training.num_workers = 0
-
-    parser_art = tmp_path / "art" / "parser"
-    from nl2sql.models.structured_parser import StructuredParser
-    trained = NL2SQLTrainer(cfg).train_parser(records, [], caches)
-    StructuredParser.from_pretrained_dir(trained["artifact_dir"]).save_pretrained(parser_art)
-
-    chunks: list[int] = []
-    real_generate = StructuredParser.generate_candidates
-
-    def spy_generate(self, source_text, bundle, tables, value_matches, **kw):
-        chunks.append(len(source_text))
-        return real_generate(self, source_text, bundle, tables, value_matches, **kw)
-
-    monkeypatch.setattr(StructuredParser, "generate_candidates", spy_generate)
-
-    trainer = NL2SQLTrainer(cfg)
-    chunks.clear()
-    a = trainer.mine_verifier_samples(records[:4], caches, parser_art, max_records=4, batch_size=2)
-    assert len(chunks) == 4  # one parser generation per record
-    chunks.clear()
-    b = trainer.mine_verifier_samples(records[:4], caches, parser_art, max_records=4, batch_size=7)
-    assert len(chunks) == 4
-    # All gold positives are produced regardless of chunking.
-    assert sum(1 for s in a if s["label"] == 1.0) == sum(1 for s in b if s["label"] == 1.0)
-
 
 # --------------------------------------------------------------------------
 # Multi-dialect EXPLAIN dry-run
 # --------------------------------------------------------------------------
-
-def test_explain_dry_run_rolls_back_and_validates(tmp_path, engine_config, shop_db, shop_bundle, monkeypatch):
-    from nl2sql.engine import NL2SQLEngine
-
-    engine = NL2SQLEngine(engine_config, artifacts_dir=Path(engine_config.training.output_dir) / "artifacts", device="cpu")
-    engine.db_registry["shop"] = (shop_bundle, ValueIndex(tmp_path / "vi_x.sqlite"), shop_db)
-    # Non-SQLite path: pretend a SQLite URL is a foreign dialect by caching the
-    # engine directly (sqlite EXPLAIN is valid SQL, so the code path is identical).
-    engine._conn_urls["shop"] = "sqlite://"
-    engine._explain_engines["shop"] = create_engine(f"sqlite:///{shop_db.resolve()}")
-
-    ok, summary = engine._explain_dry_run("shop", "SELECT name FROM customers")
-    assert ok and summary == "explain_ok"
-    ok_bad, summary_bad = engine._explain_dry_run("shop", "SELECT nope FROM missing_table_xyz")
-    assert not ok_bad and "err" in summary_bad
-    # Unknown db -> ast_valid passthrough (no connection URL registered).
-    ok2, s2 = engine._explain_dry_run("ghost", "SELECT 1")
-    assert ok2 and s2 == "ast_valid"
-    engine._explain_engines["shop"].dispose()
-
-
-def test_engine_explain_dry_run_used_for_non_sqlite_candidates(tmp_path, engine_config, shop_db, shop_bundle, monkeypatch):
-    from nl2sql.engine import NL2SQLEngine
-    from nl2sql.models.structured_parser import StructuredParser
-
-    engine = NL2SQLEngine(engine_config, artifacts_dir=Path(engine_config.training.output_dir) / "artifacts", device="cpu")
-    v_idx = ValueIndex(tmp_path / "vi_e.sqlite")
-    v_idx.build_from_db(f"sqlite:///{shop_db.resolve()}", shop_bundle)
-    # Registered WITHOUT a sqlite path but WITH a connection URL: the EXPLAIN
-    # layer must replace the old "ast_valid" no-op validation.
-    engine.db_registry["shop"] = (shop_bundle, v_idx, None)
-    engine._conn_urls["shop"] = "sqlite://"
-    engine._explain_engines["shop"] = create_engine(f"sqlite:///{shop_db.resolve()}")
-
-    monkeypatch.setattr(
-        StructuredParser, "generate_candidates",
-        lambda self, source_text, bundle, tables, value_matches, **kw: ["SELECT name FROM customers"],
-    )
-    resp = engine.answer(db_id="shop", question="list the people")
-    assert not resp.abstained
-    engine._explain_engines["shop"].dispose()
-
-
-def test_engine_rbac_empty_allowlist_gives_explicit_reason(tmp_path, engine_config, shop_db, shop_bundle, monkeypatch):
-    from nl2sql.engine import NL2SQLEngine
-
-    engine = NL2SQLEngine(engine_config, artifacts_dir=Path(engine_config.training.output_dir) / "artifacts", device="cpu")
-    v_idx = ValueIndex(tmp_path / "vi_r.sqlite")
-    v_idx.build_from_db(f"sqlite:///{shop_db.resolve()}", shop_bundle)
-    engine.db_registry["shop"] = (shop_bundle, v_idx, shop_db)
-    resp = engine.answer(db_id="shop", question="list customers", allowed_tables=["ghost_table"])
-    assert resp.abstained and "RBAC" in resp.reason
 
 
 # --------------------------------------------------------------------------
@@ -457,27 +348,6 @@ class _StubEncoder:
         return np.array([[float(len(t) % self.hidden_size)] * self.hidden_size for t in texts], dtype=np.float32)
 
 
-def test_column_vectors_cached_per_bundle_with_lru_eviction(tmp_path, shop_bundle):
-    enc = _StubEncoder()
-    ret = HybridSchemaRetriever(enc)
-    n_cols = sum(len(t.columns) for t in shop_bundle.tables)
-
-    v1, o1 = ret.get_column_vectors(shop_bundle)
-    assert v1.shape == (n_cols, 8) and len(o1) == len(shop_bundle.tables)
-    calls_after_first = enc.encode_calls
-    v2, _ = ret.get_column_vectors(shop_bundle)
-    assert enc.encode_calls == calls_after_first  # cached, no re-encode
-    assert v2.shape == v1.shape
-
-    for i in range(_TABLE_CACHE_MAX + 4):
-        b = shop_bundle.model_copy(deep=True)
-        b.db_id = f"db_{i}"
-        b.ddl_hash = f"h{i}"
-        ret.get_column_vectors(b)
-    assert len(ret._col_vec_cache) <= _TABLE_CACHE_MAX
-    assert len(ret._table_cache) <= _TABLE_CACHE_MAX
-
-
 # --------------------------------------------------------------------------
 # StructCBR query-log miner
 # --------------------------------------------------------------------------
@@ -525,10 +395,3 @@ models:
 # --------------------------------------------------------------------------
 # Compiler: UNION LIMIT guardrail
 # --------------------------------------------------------------------------
-
-def test_union_without_limit_gets_guardrail_limit(tmp_path, shop_bundle):
-    sql = "SELECT name FROM customers UNION SELECT name FROM customers"
-    res = compile_and_validate_sql(sql, shop_bundle, default_limit=5)
-    assert "LIMIT" in res.sql.upper()
-    res0 = compile_and_validate_sql(sql, shop_bundle, default_limit=0)
-    assert "LIMIT" not in res0.sql.upper()

@@ -1,0 +1,111 @@
+{
+  "reason": "Tests of the deleted V1 classifier, standalone heads, heuristic scoring and semantic SQL rewrites; shared infrastructure/safety coverage is retained and V2 regression coverage replaces the supported behavior. Historical tests remain in Git history.",
+  "retired": {
+    "test_engine.py": [
+      "test_engine_answer_success_and_cache",
+      "test_engine_abstains_when_all_candidates_invalid",
+      "test_engine_abstains_on_failed_execution",
+      "test_engine_rbac_blocks_disallowed_tables",
+      "test_engine_unknown_database_raises",
+      "test_fastapi_query_endpoint",
+      "test_compiler_security_function_blocklist",
+      "test_compiler_dialect_transpilation"
+    ],
+    "test_heavy_engine.py": [
+      "test_double_quoted_literal_not_cross_cached",
+      "test_cache_never_leaks_tables_across_rbac_scopes",
+      "test_cache_key_includes_evidence",
+      "test_cache_key_includes_dialect",
+      "test_cache_hit_still_works_for_identical_questions",
+      "test_cache_size_is_bounded",
+      "test_cached_sql_execution_is_readonly",
+      "test_allowlist_matching_is_case_insensitive",
+      "test_empty_allowlist_abstains",
+      "test_unknown_allowlist_abstains",
+      "test_verifier_margin_triggers_abstention",
+      "test_execute_without_sqlite_path_returns_no_rows",
+      "test_degenerate_questions_do_not_crash",
+      "test_unregistered_database_raises",
+      "test_unavailable_cuda_falls_back_to_cpu",
+      "test_concurrent_answers_have_no_cross_talk",
+      "test_endpoint_validation_and_errors",
+      "test_endpoint_abstain_shape"
+    ],
+    "test_models.py": [
+      "test_schema_linker_forward_prune_and_roundtrip",
+      "test_verifier_scoring_and_roundtrip",
+      "test_dense_encoder_and_hybrid_retriever"
+    ],
+    "test_heavy_models.py": [
+      "test_prune_with_empty_candidates",
+      "test_value_match_boost_selects_table",
+      "test_min_tables_fallback",
+      "test_save_load_roundtrip_preserves_weights",
+      "test_empty_candidates_returns_empty",
+      "test_zero_temperature_is_clamped",
+      "test_scores_are_bounded_probabilities",
+      "test_empty_encode_matches_model_dimension",
+      "test_retriever_respects_small_table_budget",
+      "test_retriever_cap_on_many_tables",
+      "test_retrieval_is_deterministic",
+      "test_small_schema_returns_all_tables"
+    ],
+    "test_structured_parser.py": [
+      "test_plan_round_trip_preserves_rows_and_order",
+      "test_unsupported_labels_are_explicit",
+      "test_typed_bindings_quote_literal_and_identifier",
+      "test_numeric_and_missing_bindings_rejected",
+      "test_grounding_concurrent_requests_and_roundtrip",
+      "test_catalog_fingerprint_guards_resume",
+      "test_abstention_and_finite_feature_budget"
+    ],
+    "test_core.py": [
+      "test_sqlglot_compiler_join_synthesis_fanout_and_security"
+    ],
+    "test_datasets.py": [
+      "test_dataset_classes_shapes"
+    ],
+    "test_heavy_datasets.py": [
+      "TestSchemaFormatting",
+      "TestParserDataset"
+    ],
+    "test_heavy_security.py": [
+      "TestCompilerLimitSemantics"
+    ],
+    "test_fixes.py": [
+      "test_format_schema_for_parser_emits_schema_marker",
+      "test_join_synthesis_uses_query_aliases",
+      "test_fanout_detection_excludes_invariant_aggregates",
+      "test_engine_evaluation_does_not_inject_limit",
+      "test_engine_answer_default_limit_none_semantics",
+      "test_register_database_derives_sqlite_path_and_example_queries",
+      "test_health_endpoint_reports_models_loaded",
+      "test_verifier_mining_compiles_gold_and_candidates",
+      "test_fanout_detection_flags_mixed_case_tables",
+      "test_fanout_alias_resolution_is_per_select_not_global",
+      "test_engine_rbac_filters_value_matches_from_prompt",
+      "test_register_database_merges_column_meanings_on_cache_hit",
+      "test_register_endpoint_registers_database_at_runtime",
+      "test_temperature_calibration_actually_fits_temperature",
+      "test_train_verifier_calibrates_and_saves_best_epoch_weights",
+      "test_amp_dtype_bf16_unsupported_gpu_degrades_to_fp32"
+    ],
+    "test_round3.py": [
+      "test_wsd_default_used_by_trainer_and_cosine_still_selectable",
+      "test_mining_batch_size_splits_into_chunks_without_changing_output",
+      "test_explain_dry_run_rolls_back_and_validates",
+      "test_engine_explain_dry_run_used_for_non_sqlite_candidates",
+      "test_engine_rbac_empty_allowlist_gives_explicit_reason",
+      "test_column_vectors_cached_per_bundle_with_lru_eviction",
+      "test_union_without_limit_gets_guardrail_limit"
+    ],
+    "test_training.py": [
+      "test_trainer_parser_stage_and_resume",
+      "test_trainer_embedder_stage",
+      "test_trainer_linker_stage",
+      "test_trainer_all_stages_including_verifier",
+      "test_trainer_verifier_requires_parser_artifacts",
+      "test_pipeline_end_to_end"
+    ]
+  }
+}
