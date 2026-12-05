@@ -2,7 +2,6 @@
 schema formatting edge cases, gold-target extraction, missing-DB failure mode,
 parser-dataset table budgets, resumable downloads against a Range-ignoring server,
 config round-trips, and checkpoint manager edge cases."""
-from __future__ import annotations
 
 import json
 from functools import partial
@@ -14,22 +13,9 @@ import pytest
 import torch
 
 from nl2sql.config import DataConfig, EngineConfig, TrainingConfig, load_config, save_config
-from nl2sql.datasets.acquire import (
-    DatasetAcquisitionResult,
-    download_file_resumable,
-    _locate_sqlite_root,
-)
-from nl2sql.datasets.prepare import (
-    EmbedderDataset,
-    ExampleRecord,
-    ParserDataset,
-    build_db_caches,
-    extract_gold_schema_targets,
-    format_schema_for_parser,
-    perturb_schema_bundle,
-    prepare_records,
-)
-from nl2sql.db.value_index import ValueIndex, ValueMatch
+from nl2sql.datasets.acquire import DatasetAcquisitionResult, download_file_resumable, _locate_sqlite_root
+from nl2sql.datasets.prepare import build_db_caches, extract_gold_schema_targets, perturb_schema_bundle, prepare_records
+from nl2sql.db.value_index import ValueIndex
 from nl2sql.training.checkpoint import CheckpointManager
 from nl2sql.utils.repro import set_seed
 
@@ -67,30 +53,6 @@ def plain_http_server(tmp_path: Path, monkeypatch):
     yield serve_dir, f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
     thread.join(timeout=5)
-
-
-class TestSchemaFormatting:
-    def test_empty_tables_renders_schema_header(self, shop_bundle) -> None:
-        txt = format_schema_for_parser(shop_bundle, [], [], "anything")
-        assert txt.startswith("Question:")
-        assert "Schema:" in txt
-        assert "[TBL]" not in txt
-
-    def test_values_and_evidence_included(self, shop_bundle) -> None:
-        vm = [ValueMatch(table_name="customers", column_name="name", value="Alice", matched_phrase="Alice", score=1.0)]
-        txt = format_schema_for_parser(shop_bundle, shop_bundle.tables, vm, "q", "focus on tickets")
-        assert "customers.name = 'Alice'" in txt
-        assert "Hint: focus on tickets" in txt
-
-    def test_long_business_description_truncated(self, shop_bundle) -> None:
-        bundle = shop_bundle.model_copy(deep=True)
-        bundle.tables[0].columns[1].business_description = "d" * 200
-        txt = format_schema_for_parser(bundle, bundle.tables, [], "q")
-        assert "d" * 61 not in txt  # hard cap at 60 chars
-
-    def test_fk_lines_only_for_selected_tables(self, shop_bundle) -> None:
-        txt = format_schema_for_parser(shop_bundle, shop_bundle.tables[:1], [], "q")
-        assert "Foreign Keys" not in txt or "orders" not in txt
 
 
 class TestGoldExtraction:
@@ -157,39 +119,6 @@ class TestBuildDbCaches:
         caches2 = build_db_caches({"shop": db}, tmp_path / "cache")
         assert caches2["shop"][0].ddl_hash == bundle.ddl_hash
         assert isinstance(v_idx, ValueIndex)
-
-
-class TestParserDataset:
-    def _records(self, shop_db: Path) -> list[ExampleRecord]:
-        return [
-            ExampleRecord(
-                id="r1", source="t", db_id="shop", db_path=shop_db,
-                question="how many open tickets", sql="SELECT COUNT(*) FROM tickets WHERE status = 'open'",
-                gold_tables=["tickets"], gold_columns=["tickets.status", "tickets.id"],
-            )
-        ]
-
-    def test_gold_tables_always_included(self, tmp_path: Path) -> None:
-        db = create_sqlite(tmp_path / "shop.sqlite", SHOP_DDL)
-        caches = build_db_caches({"shop": db}, tmp_path / "cache")
-        ds = ParserDataset(self._records(db), caches)
-        item = ds[0]
-        names = {t.name for t in item["selected_tables"]}
-        assert "tickets" in names
-        assert len(item["selected_tables"]) <= 8
-
-    def test_target_sql_canonicalized(self, tmp_path: Path) -> None:
-        db = create_sqlite(tmp_path / "shop.sqlite", SHOP_DDL)
-        caches = build_db_caches({"shop": db}, tmp_path / "cache")
-        ds = ParserDataset(self._records(db), caches)
-        item = ds[0]
-        assert "status" in item["target_sql"]
-
-    def test_embedder_dataset_with_no_gold_columns(self, tmp_path: Path) -> None:
-        db = create_sqlite(tmp_path / "shop.sqlite", SHOP_DDL)
-        caches = build_db_caches({"shop": db}, tmp_path / "cache")
-        rec = ExampleRecord(id="r", source="t", db_id="shop", db_path=db, question="q", sql="SELECT 1")
-        assert len(EmbedderDataset([rec], caches)) == 0
 
 
 class TestDownloadsAndRoots:

@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal, Optional
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class DataConfig(BaseModel):
@@ -12,6 +12,7 @@ class DataConfig(BaseModel):
     use_bird: bool = True
     use_bird_filtered_train: bool = True
     use_spider: bool = False
+    use_compositional_data: bool = True
     spider_db_zip: Optional[Path] = None
     spider_db_url: Optional[str] = None
     val_ratio_by_db: float = Field(default=0.15, ge=0.05, le=0.5)
@@ -31,32 +32,54 @@ class DataConfig(BaseModel):
 
 
 class ModelConfig(BaseModel):
-    embedder_model_id: str = "BAAI/bge-small-en-v1.5"
-    linker_model_id: str = "answerdotai/ModernBERT-base"
-    parser_max_plans: int = Field(default=256, ge=1, le=512)
-    verifier_model_id: str = "answerdotai/ModernBERT-base"
-    linker_max_length: int = 4096
-    verifier_max_length: int = 1024
-    linker_recall_pos_weight: float = 3.0
-    linker_threshold: float = 0.30
-    linker_min_tables: int = 2
-    linker_max_tables: int = 8
-    num_return_candidates: int = 4
-    abstention_threshold: float = 0.45
-    abstention_margin: float = 0.05
+    encoder_model_id: str = "answerdotai/ModernBERT-base"
+    hidden_size: int = Field(default=128, ge=16)
+    attention_heads: int = Field(default=4, ge=1)
+    dropout: float = Field(default=0.1, ge=0, lt=1)
+    attention_chunk_size: int = Field(default=64, ge=1)
+    max_schema_nodes: int = Field(default=16384, ge=1)
+    max_candidates: int = Field(default=65536, ge=1)
+    max_question_tokens: int = Field(default=512, ge=8)
+    max_actions: int = Field(default=2048, ge=16)
+    num_return_candidates: int = Field(default=4, ge=1)
+    decode_timeout_sec: float = Field(default=10, gt=0)
+    calibration_target_accuracy: float = Field(default=0.95, gt=0, le=1)
+    calibration_min_answers: int = Field(default=20, ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_shared_encoder(cls, value):
+        if not isinstance(value,dict):return value
+        value=dict(value)
+        legacy=value.pop("linker_model_id",None)
+        if legacy:
+            if "encoder_model_id" in value and value["encoder_model_id"]!=legacy:
+                raise ValueError("Conflicting encoder_model_id and legacy linker_model_id")
+            value["encoder_model_id"]=legacy
+        retired={"embedder_model_id","verifier_model_id","parser_max_plans","linker_max_length",
+                 "verifier_max_length","linker_recall_pos_weight","linker_threshold",
+                 "linker_min_tables","linker_max_tables","abstention_threshold","abstention_margin"}
+        for key in retired:value.pop(key,None)
+        return value
+
+    @model_validator(mode="after")
+    def validate_heads(self):
+        if self.hidden_size % self.attention_heads:
+            raise ValueError("hidden_size must be divisible by attention_heads")
+        return self
 
 
 class TrainingConfig(BaseModel):
-    stage: Literal["embedder", "linker", "parser", "verifier", "all"] = "parser"
+    stage: Literal["parser", "verifier", "calibration", "all", "prepare"] = "all"
     output_dir: Path = Path("./workspace/runs/exp01")
     epochs: int = Field(default=5, ge=1)
-    batch_size: int = Field(default=8, ge=1)
+    batch_size: int = Field(default=1, ge=1)
     grad_accum_steps: int = Field(default=4, ge=1)
     learning_rate: float = Field(default=5e-5, gt=0.0)
     weight_decay: float = Field(default=0.01, ge=0.0)
     warmup_ratio: float = Field(default=0.06, ge=0.0, le=0.5)
     max_grad_norm: float = Field(default=1.0, gt=0.0)
-    mixed_precision: Literal["no", "fp16", "bf16"] = "bf16"
+    mixed_precision: Literal["no", "fp16", "bf16"] = "fp16"
     device: Optional[str] = None
     eval_every_epochs: int = Field(default=1, ge=1)
     save_every_steps: int = Field(default=250, ge=10)

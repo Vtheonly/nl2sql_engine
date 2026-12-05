@@ -1,92 +1,61 @@
-# nl2sql_engine
+# NL2SQL Engine — V2
 
-Cross-database, compact neuro-symbolic NL2SQL engine: BIRD/Spider-trained schema
-retrieval, schema linking, structured query-plan selection, verification, and
-safe read-only execution — all behind one orchestration facade.
+V2 is the single supported implementation. The notebook, Python pipeline,
+training commands and authenticated API all use the same shared-encoder neural
+parser. `main` is the canonical branch. Earlier implementations remain in Git
+history; there is no V1 runtime, template-classifier fallback or architecture switch.
 
-**Repository:** https://github.com/Vtheonly/nl2sql_engine
+The model learns schema retrieval, language/schema representations, relational
+messages, cross-attention, feature fusion, value grounding, structural actions,
+semantic verification and confidence. Identifiers are selected from the supplied
+schema. It predicts typed query-tree actions rather than unrestricted SQL text.
+SQL parsing, scope validation, quoting, permissions, execution and resource limits
+remain deterministic. No general-purpose LLM or external LLM API is used.
 
-See [the architecture and supported SQL shapes](docs/architecture.md).
+Passing implementation tests is not proof of trained query accuracy. The current
+small real-data smoke has not demonstrated useful held-out accuracy. See the
+[verification report](docs/canonical-v2-verification.md) and
+[remaining work](docs/neural-v2-tasks.md).
 
-## Quickstart
-
-```bash
-pip install -e ".[dev]"
-pytest -q                              # full suite runs offline on tiny models
-```
-
-### Train / evaluate (notebook or code)
-
-The notebook clones this repository directly and drives the public pipeline:
-
-```python
-from nl2sql.pipeline import NL2SQLPipeline
-
-pipeline = NL2SQLPipeline.from_config_file("configs/default_train.yaml", overrides={
-    "training": {"stage": "all", "epochs": 5, "device": "cuda", "output_dir": "./workspace/runs/structured"},
-})
-pipeline.prepare_data()          # downloads BIRD (train/dev/mini-dev) + builds caches
-pipeline.train()                 # embedder -> linker -> parser -> verifier
-pipeline.evaluate(split="test")  # also: "val", "minidev"
-pipeline.push_artifacts()        # optional HuggingFace upload
-```
-
-See [`notebooks/train_nl2sql.ipynb`](notebooks/train_nl2sql.ipynb) for the
-end-to-end Colab/Kaggle orchestrator.
-
-### Serve
+## Install and train
 
 ```bash
-# Register databases directly from the CLI (repeatable) so /query works out of the box:
-python -m nl2sql.serve --config configs/default_train.yaml --port 8000 \
-    --db shop=sqlite:///shop.sqlite --db hr=sqlite:///hr.sqlite
-# or: nl2sql-serve --db shop=sqlite:///shop.sqlite
+pip install -e '.[dev]'
+# Private HF persistence is enabled by default; HF_TOKEN comes from Secrets/env.
+python scripts/train_colab.py --mode full --components all --epochs 3 \
+  --repo-id YOUR_NAME/YOUR_PRIVATE_DATASET_REPO --work-dir /content/nl2sql-work
+
+# Explicit local-only CPU smoke on real Spider data with a compact encoder.
+python scripts/train_colab.py --mode cpu_debug --components all --epochs 1 \
+  --encoder prajjwal1/bert-tiny --max-samples 16 --local-only
+
+# Same implementation; select a later stage or an operation independently.
+nl2sql-train --mode full --components verifier --epochs 3 --repo-id YOUR_NAME/YOUR_PRIVATE_DATASET_REPO
+nl2sql-train --operation evaluate --mode cpu_debug --local-only
+python scripts/train_v2_smoke.py --steps 200
 ```
 
-Endpoints: `GET /health` (models loaded, registered DBs), `POST /register`
-(`db_id`, `connection_url`, optional `cache_dir`/`column_meanings`/`example_queries`)
-and `POST /query` (`db_id`, `question`, `evidence`, `allowed_tables`, `execute`,
-`default_limit`).
+[Open the training notebook](notebooks/train_nl2sql.ipynb).
+Keep the existing work directory, run name and HF repository to preserve compatible
+raw data, schema/value caches and processed records. V2 checkpoints stay in the
+existing `neural_v2` artifact layout. Compatible legacy encoders can initialize V2;
+legacy SQL classifiers cannot be loaded. No Google Drive storage is used.
 
-```python
-from nl2sql.engine import NL2SQLEngine, create_app
-
-engine = NL2SQLEngine(cfg, artifacts_dir="./workspace/runs/exp01/artifacts")
-engine.register_database("my_db", "sqlite:///my.db", cache_dir="./cache",
-                          column_meanings={"my_db|t|c": "..."},
-                          example_queries=[{"question": "...", "sql": "SELECT ..."}])
-app = create_app(engine)
-```
-
-### Checkpointing & resume
-
-A checkpoint records the epoch, consumed batches, RNG state, optimizer state and learning-rate schedule. A mid-epoch resume skips the batches already consumed. The latest pointer is relative to the stage directory so a downloaded run can resume in a different location. Start a new output directory when migrating from decoder weights.
-
-## Testing
-
-The suite runs offline using local SQLite fixtures, a tiny encoder and the structured parser.
+## Serve
 
 ```bash
-pytest -q                 # everything
-pytest tests/test_core.py -q
+export NL2SQL_API_TOKEN='YOUR_SERVER_SECRET'
+nl2sql-serve --artifacts PATH/neural_v2/model --schema PATH/schema_bundle.json
+# Or register a live SQLite database server-side:
+nl2sql-serve --artifacts PATH/neural_v2/model --db shop=sqlite:///shop.sqlite
 ```
 
-## Layout
+`/register` accepts SchemaBundle JSON or a `{db_id, ddl, dialect}` object, without
+retraining. `/register` and `/query` require Bearer authentication. Live connection
+URLs are registered server-side and are not logged. Permissions filter schema and
+indexed values before neural encoding, and are checked again during compilation.
+The engine abstains when weights/calibration are missing, no valid candidate is
+constructed, or the calibrated answering policy is infeasible.
 
-```
-docs/architecture.md         # model roles, coverage and benchmark protocol
-configs/default_train.yaml   # engine + training configuration
-notebooks/train_nl2sql.ipynb # thin orchestrator (no implementation logic)
-src/nl2sql/                  # all implementation code
-tests/                       # unit + heavy regression suites
-```
-
-## Experimental neural compositional V2
-
-V2 is available on `work/neural-compositional-v2` alongside the preserved V1 baseline.
-It uses one shared encoder, a relational schema graph, cross-attention, learned
-fusion, dynamic pointers and expression-production decoding. The existing Colab
-notebook selects V1/V2 and individual training stages. See
-[usage](docs/neural-v2-usage.md), [task registry](docs/neural-v2-tasks.md), and
-[measured verification](docs/neural-v2-verification.md). Complex SQL compiler tests
-do not establish learned held-out accuracy; V2 remains experimental.
+[Usage](docs/neural-v2-usage.md) · [Architecture](docs/architecture.md) ·
+[Task registry](docs/neural-v2-tasks.md) · [Verification](docs/canonical-v2-verification.md)

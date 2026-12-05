@@ -1,3 +1,3 @@
-"""Opt-in neural compositional parser. V1 artifacts and APIs remain reproducible."""
+"""Canonical neural compositional parser."""
 IR_VERSION = 2
-GRAMMAR_VERSION = 1
+GRAMMAR_VERSION = 2

@@ -1,4 +1,9 @@
 from nl2sql.training.checkpoint import CheckpointManager
-from nl2sql.training.trainer import NL2SQLTrainer
+__all__=["CheckpointManager","NL2SQLTrainer"]
 
-__all__ = ["CheckpointManager", "NL2SQLTrainer"]
+
+def __getattr__(name):
+    if name=='NL2SQLTrainer':
+        from nl2sql.v2.training import V2Trainer
+        return V2Trainer
+    raise AttributeError(name)

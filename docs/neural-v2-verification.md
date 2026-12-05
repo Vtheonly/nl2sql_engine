@@ -1,3 +1,5 @@
+> Historical pre-consolidation measurements. Current V2-only status and verification are in [canonical-v2-verification.md](canonical-v2-verification.md). The V1 comparison below remains a historical benchmark.
+
 # Neural V2 verification — 2026-12-05
 
 This is an experimental implementation, not completion of the full handoff's

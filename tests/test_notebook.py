@@ -41,8 +41,8 @@ def test_notebook_config_entry_point_loads() -> None:
 
     cfg = load_config(NOTEBOOK.parent.parent / "configs" / "default_train.yaml")
     assert cfg.project_name == "nl2sql-engine"
-    assert cfg.training.stage in ("embedder", "linker", "parser", "verifier", "all")
-    assert 1 <= cfg.models.parser_max_plans <= 512
+    assert cfg.training.stage in ("parser", "verifier", "calibration", "all", "prepare")
+    assert cfg.models.encoder_model_id and cfg.models.max_schema_nodes > 512
     assert cfg.hub.enabled is False
 
 

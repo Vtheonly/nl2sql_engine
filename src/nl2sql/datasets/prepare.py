@@ -9,7 +9,6 @@ from typing import Any, Optional
 import sqlglot
 from sqlglot import exp
 from pydantic import BaseModel, Field
-from torch.utils.data import Dataset
 from tqdm.auto import tqdm
 from nl2sql.artifacts.store import fingerprint, code_versions, dependency_versions, digest
 
@@ -22,6 +21,7 @@ from nl2sql.db.introspect import (
 )
 from nl2sql.db.value_index import ValueIndex, ValueMatch
 from nl2sql.datasets.acquire import DatasetAcquisitionResult
+from nl2sql.datasets.cache_compat import cache_versions
 from nl2sql.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -116,7 +116,7 @@ def build_db_caches(
 ) -> dict[str, tuple[SchemaBundle, ValueIndex]]:
     if artifact_cache is not None:
         result = {}
-        versions = code_versions("datasets/prepare.py", "db/introspect.py", "db/value_index.py")
+        versions = cache_versions("schema", "datasets/prepare.py", "db/introspect.py", "db/value_index.py")
         for db_id, path in tqdm(sorted(db_paths.items()), desc="Schema/value caches", unit="DB"):
             logger.info("Fingerprint database: %s (%.2f MB)", db_id, path.stat().st_size / 1e6)
             key = fingerprint(db_id, digest(path), column_meanings, max_distinct_per_col,
@@ -253,18 +253,6 @@ def prepare_records(
             )
         return out
 
-    def _drop_unlinkable(records: list[ExampleRecord], split: str) -> list[ExampleRecord]:
-        """Records whose SQL yields no gold tables would train the parser to produce
-        SQL from random distractor tables alone; drop them (and say how many)."""
-        kept = [r for r in records if r.gold_tables]
-        dropped = len(records) - len(kept)
-        if dropped:
-            logger.warning(
-                "Dropped %d/%d '%s' records with no resolvable gold tables (unparseable SQL or unknown tables).",
-                dropped, len(records), split,
-            )
-        return kept
-
     def convert(items):
         if artifact_cache is None:
             return _to_records(items)
@@ -274,7 +262,7 @@ def prepare_records(
         for start in range(0, len(items), shard_size):
             chunk = items[start:start + shard_size]
             key = fingerprint([row for row, _ in chunk], schema_keys,
-                              code_versions("datasets/prepare.py"), dependency_versions())
+                              cache_versions("records", "datasets/prepare.py"), dependency_versions())
             def build(folder):
                 records = _to_records(chunk)
                 (folder / "records.jsonl").write_text(
@@ -288,8 +276,8 @@ def prepare_records(
         return result
 
     full_train = convert(raw_train_items)
-    train_split = _drop_unlinkable([r for r in full_train if r.db_id not in val_db_set], "train")
-    val_split = _drop_unlinkable([r for r in full_train if r.db_id in val_db_set], "val")
+    train_split = [r for r in full_train if r.db_id not in val_db_set]
+    val_split = [r for r in full_train if r.db_id in val_db_set]
     test_split = convert(raw_test_items)
     if max_samples_per_split:
         train_split, val_split, test_split = [x[:max_samples_per_split] for x in (train_split, val_split, test_split)]
@@ -335,201 +323,4 @@ def load_minidev_records(
             )
         )
     return out
-
-
-def format_schema_for_parser(
-    bundle: SchemaBundle,
-    tables: list[TableInfo],
-    value_matches: list[ValueMatch],
-    question: str,
-    evidence: str = "",
-    example_hints: Optional[list[dict[str, str]]] = None,
-) -> str:
-    tbl_names = {t.name for t in tables}
-    parts = [f"Question: {question}"]
-    if evidence.strip():
-        parts.append(f"Hint: {evidence.strip()}")
-    if example_hints:
-        # Registered example queries ground the parser on unseen enterprise databases
-        # (the StructCBR-style adaptation signal at inference time).
-        lines = [f"Q: {h.get('question', '')} SQL: {h.get('sql', h.get('query', ''))}" for h in example_hints[:3]]
-        parts.append("Example Queries:\n" + "\n".join(lines))
-    if value_matches:
-        vals = "; ".join(f"{v.table_name}.{v.column_name} = '{v.value}'" for v in value_matches[:6])
-        parts.append(f"Matched Values: {vals}")
-    schema_lines = []
-    for t in tables:
-        cols_desc = []
-        for c in t.columns:
-            tag = "[PK]" if c.is_pk else ""
-            samp = f" ex=({', '.join(c.sample_values[:2])})" if c.sample_values else ""
-            desc = f" -- {c.business_description[:60]}" if c.business_description else ""
-            cols_desc.append(f"[COL] {c.name} {c.data_type}{tag}{samp}{desc}")
-        schema_lines.append(f"[TBL] {t.name}: " + " | ".join(cols_desc))
-    fk_lines = [
-        f"{e.left_table}.{e.left_column} -> {e.right_table}.{e.right_column} ({e.cardinality})"
-        for e in bundle.join_edges
-        if e.left_table in tbl_names and e.right_table in tbl_names
-    ]
-    parts.append("[SCHEMA] Schema:\n" + "\n".join(schema_lines))
-    if fk_lines:
-        parts.append("Foreign Keys: " + "; ".join(fk_lines))
-    return "\n".join(parts)
-
-
-class EmbedderDataset(Dataset):
-    """Positive (question, table.column description) pairs for MNRL bi-encoder fine-tuning."""
-
-    def __init__(self, records: list[ExampleRecord], caches: dict[str, tuple[SchemaBundle, ValueIndex]]) -> None:
-        self.pairs: list[tuple[str, str]] = []
-        for rec in records:
-            bundle, _ = caches[rec.db_id]
-            for col_ref in rec.gold_columns:
-                if "." not in col_ref:
-                    continue
-                tname, cname = col_ref.split(".", 1)
-                t_obj = bundle.get_table(tname)
-                c_obj = t_obj.get_column(cname) if t_obj else None
-                if t_obj and c_obj:
-                    card = (
-                        f"table {t_obj.name} column {c_obj.name} type {c_obj.data_type} "
-                        f"samples {' '.join(c_obj.sample_values[:3])} "
-                        f"{c_obj.business_description or c_obj.comment or ''}"
-                    ).strip()
-                    self.pairs.append((rec.question, card))
-
-    def __len__(self) -> int:
-        return len(self.pairs)
-
-    def __getitem__(self, idx: int) -> dict[str, str]:
-        q, c = self.pairs[idx]
-        return {"query": q, "positive": c}
-
-
-class LinkerDataset(Dataset):
-    """Dataset for ModernBERT table+column multi-head schema linking."""
-
-    def __init__(
-        self,
-        records: list[ExampleRecord],
-        caches: dict[str, tuple[SchemaBundle, ValueIndex]],
-        perturb_prob: float = 0.0,
-        seed: int = 42,
-    ) -> None:
-        self.records = records
-        self.caches = caches
-        self.perturb_prob = perturb_prob
-        self.seed = seed
-        self.epoch = 0
-
-    def set_epoch(self, epoch: int) -> None:
-        self.epoch = epoch
-
-    def __len__(self) -> int:
-        return len(self.records)
-
-    def __getitem__(self, idx: int) -> dict[str, Any]:
-        rec = self.records[idx]
-        bundle, v_index = self.caches[rec.db_id]
-        rng = random.Random(f"{self.seed}:{self.epoch}:{idx}")
-        if self.perturb_prob > 0 and rng.random() < self.perturb_prob:
-            bundle, _ = perturb_schema_bundle(bundle, rec.sql, rng)
-        # Hits precomputed once in prepare_records(); probe only as a legacy fallback
-        # for records constructed ad hoc (tests, external callers).
-        val_hits = rec.value_matches or v_index.probe(rec.question, top_k=5)
-        gold_tbl_set = {t.lower() for t in rec.gold_tables}
-        gold_col_set = {c.lower() for c in rec.gold_columns}
-
-        table_items = []
-        col_items = []
-        for t in bundle.tables:
-            table_items.append({"name": t.name, "label": 1.0 if t.name.lower() in gold_tbl_set else 0.0})
-            for c in t.columns:
-                full = f"{t.name}.{c.name}".lower()
-                samp = ", ".join(c.sample_values[:2])
-                text_repr = f"{t.name}.{c.name} ({c.data_type})" + (f" [{samp}]" if samp else "")
-                col_items.append({"name": f"{t.name}.{c.name}", "repr": text_repr, "label": 1.0 if full in gold_col_set else 0.0})
-
-        return {
-            "question": rec.question,
-            "evidence": rec.evidence,
-            "value_matches": val_hits,
-            "bundle": bundle,
-            "table_items": table_items,
-            "col_items": col_items,
-        }
-
-
-class ParserDataset(Dataset):
-    """Prepared examples with schema context and canonical SQL labels."""
-
-    def __init__(
-        self,
-        records: list[ExampleRecord],
-        caches: dict[str, tuple[SchemaBundle, ValueIndex]],
-        perturb_prob: float = 0.0,
-        seed: int = 42,
-    ) -> None:
-        self.records = records
-        self.caches = caches
-        self.perturb_prob = perturb_prob
-        self.rng = random.Random(seed)
-
-    def __len__(self) -> int:
-        return len(self.records)
-
-    def __getitem__(self, idx: int) -> dict[str, Any]:
-        rec = self.records[idx]
-        bundle, v_index = self.caches[rec.db_id]
-        if self.perturb_prob > 0 and self.rng.random() < self.perturb_prob:
-            bundle, _ = perturb_schema_bundle(bundle, rec.sql, self.rng)
-        # Hits precomputed once in prepare_records(); probe only as a legacy fallback.
-        val_hits = rec.value_matches or v_index.probe(rec.question, top_k=6)
-
-        # Records without gold tables were filtered out during preparation; guard
-        # anyway so a distractor-only prompt can never be trained on.
-
-        # During training, retain all gold tables + up to 4 distractor tables so model handles noise
-        gold_set = {t.lower() for t in rec.gold_tables}
-        gold_tables = [t for t in bundle.tables if t.name.lower() in gold_set]
-        distractors = [t for t in bundle.tables if t.name.lower() not in gold_set]
-        self.rng.shuffle(distractors)
-        selected_tables = gold_tables + distractors[: max(0, min(4, 8 - len(gold_tables)))]
-        self.rng.shuffle(selected_tables)
-
-        source_text = format_schema_for_parser(
-            bundle=bundle,
-            tables=selected_tables,
-            value_matches=val_hits,
-            question=rec.question,
-            evidence=rec.evidence,
-        )
-        try:
-            canonical_sql = sqlglot.transpile(rec.sql, read="sqlite", write="sqlite")[0]
-        except Exception:
-            canonical_sql = rec.sql.strip()
-
-        return {
-            "id": rec.id,
-            "db_id": rec.db_id,
-            "source_text": source_text,
-            "target_sql": canonical_sql,
-            "bundle": bundle,
-            "selected_tables": selected_tables,
-            "value_matches": val_hits,
-        }
-
-
-class VerifierDataset(Dataset):
-    """Execution-divergence dataset for ModernBERT-base selective correctness scoring."""
-
-    def __init__(self, samples: list[dict[str, Any]]) -> None:
-        # Each sample: {"question", "schema_text", "candidate_sql", "exec_status", "label": 0.0|1.0}
-        self.samples = samples
-
-    def __len__(self) -> int:
-        return len(self.samples)
-
-    def __getitem__(self, idx: int) -> dict[str, Any]:
-        return self.samples[idx]
 

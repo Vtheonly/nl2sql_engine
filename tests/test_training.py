@@ -1,6 +1,5 @@
 """Training pipeline tests: multi-stage trainer, checkpoint resume, evaluator metrics,
 and full pipeline orchestration (the exact surface the notebook drives)."""
-from __future__ import annotations
 
 import json
 from pathlib import Path
@@ -8,23 +7,12 @@ from pathlib import Path
 import pytest
 import torch
 
-from nl2sql.datasets.acquire import DatasetAcquisitionResult
-from nl2sql.datasets.prepare import (
-    ExampleRecord,
-    build_db_caches,
-    extract_gold_schema_targets,
-)
-from nl2sql.evaluation.evaluator import (
-    NL2SQLEvaluator,
-    execute_sqlite_readonly,
-    results_equivalent,
-)
-from nl2sql.models.structured_parser import StructuredParser
-from nl2sql.pipeline import NL2SQLPipeline
+from nl2sql.datasets.prepare import ExampleRecord, build_db_caches, extract_gold_schema_targets
+from nl2sql.evaluation.evaluator import NL2SQLEvaluator, execute_sqlite_readonly, results_equivalent
 from nl2sql.training.checkpoint import CheckpointManager
-from nl2sql.training.trainer import NL2SQLTrainer
+from nl2sql.training.loop import TrainingLoop as NL2SQLTrainer
 
-from conftest import SHOP_DDL, WAREHOUSE_DDL, create_sqlite, make_engine_config
+from conftest import WAREHOUSE_DDL, create_sqlite
 
 
 def _make_records(db_paths: dict[str, Path], caches: dict) -> list[ExampleRecord]:
@@ -59,89 +47,6 @@ def training_setup(tmp_path: Path, shop_db: Path):
     db_paths = {"shop": shop_db, "warehouse": db_warehouse}
     caches = build_db_caches(db_paths, cache_dir=tmp_path / "schema_caches")
     return _make_records(db_paths, caches), caches
-
-
-def test_trainer_parser_stage_and_resume(
-    tmp_path: Path, tiny_modernbert_dir: Path, training_setup
-) -> None:
-    records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=2, stage="parser")
-    trainer = NL2SQLTrainer(cfg)
-    res = trainer.train_parser(records, records, caches)
-
-    assert len(res["history"]) == 2
-    for rec in res["history"]:
-        assert rec["stage"] == "parser"
-        assert rec["train_loss"] > 0 and "val_loss" in rec and "lr" in rec
-    ckpt_root = Path(cfg.training.output_dir) / "checkpoints" / "parser"
-    assert (ckpt_root / "latest.txt").exists()
-    artifact_dir = Path(cfg.training.output_dir) / "artifacts" / "parser"
-    assert (artifact_dir / "config.json").exists()
-
-    # Best artifact is reloadable as a full parser
-    reloaded = StructuredParser.from_pretrained_dir(artifact_dir, map_location="cpu")
-    assert reloaded.classifier.out_features == len(reloaded.entries) + 1
-    assert len(reloaded.entries) >= 2
-
-    # Interrupted-training resume: a new trainer with more epochs continues from the checkpoint
-    cfg2 = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=3, stage="parser")
-    trainer2 = NL2SQLTrainer(cfg2)
-    res2 = trainer2.train_parser(records, records, caches)
-    assert len(res2["history"]) == 3  # 2 prior epochs restored + 1 new
-    assert res2["history"][0] == res["history"][0]
-    assert res2["history"][1] == res["history"][1]
-
-    # Checkpoint retention keeps only the last k step directories
-    step_dirs = [d for d in ckpt_root.iterdir() if d.is_dir() and d.name.startswith("step_")]
-    assert len(step_dirs) <= cfg.training.keep_last_k_checkpoints
-
-
-def test_trainer_embedder_stage(
-    tmp_path: Path, tiny_modernbert_dir: Path, training_setup
-) -> None:
-    records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="embedder")
-    res = NL2SQLTrainer(cfg).train_embedder(records, records, caches)
-    assert len(res["history"]) == 1 and res["history"][0]["train_loss"] > 0
-    assert (Path(cfg.training.output_dir) / "artifacts" / "embedder").exists()
-
-
-def test_trainer_linker_stage(
-    tmp_path: Path, tiny_modernbert_dir: Path, training_setup
-) -> None:
-    records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="linker")
-    res = NL2SQLTrainer(cfg).train_linker(records, records, caches)
-    assert len(res["history"]) == 1 and res["history"][0]["train_loss"] > 0
-    assert (Path(cfg.training.output_dir) / "artifacts" / "linker" / "linker_weights.pt").exists()
-
-
-def test_trainer_all_stages_including_verifier(
-    tmp_path: Path, tiny_modernbert_dir: Path, training_setup
-) -> None:
-    records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="all")
-    pipeline = NL2SQLPipeline(cfg)
-    pipeline.train_records, pipeline.val_records, pipeline.caches = records, records, caches
-    results = pipeline.train(stage="all")
-
-    assert set(results) == {"embedder", "linker", "parser", "verifier"}
-    for stage, res in results.items():
-        assert res["history"], f"stage {stage} produced no history"
-        assert (Path(cfg.training.output_dir) / "artifacts" / stage).exists()
-
-    # Verifier was trained on execution-divergence mined negatives
-    weights = Path(cfg.training.output_dir) / "artifacts" / "verifier" / "verifier_weights.pt"
-    assert weights.exists() and weights.stat().st_size > 0
-
-
-def test_trainer_verifier_requires_parser_artifacts(
-    tmp_path: Path, tiny_modernbert_dir: Path, training_setup
-) -> None:
-    records, caches = training_setup
-    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="verifier")
-    with pytest.raises(FileNotFoundError, match="parser"):
-        NL2SQLTrainer(cfg).train_verifier(records, records, caches)
 
 
 def test_execute_sqlite_readonly_and_results_equivalence(shop_db: Path) -> None:
@@ -229,79 +134,6 @@ def test_checkpoint_manager_atomic_prune_and_best(tmp_path: Path) -> None:
     assert mgr.resolve_resume_path("parser", str(stage_dir / "step_0000015")) == stage_dir / "step_0000015"
     assert mgr.resolve_resume_path("parser", "auto") == stage_dir / "step_0000015"
     assert mgr.resolve_resume_path("parser", "/nonexistent/path") is None
-
-
-def test_pipeline_end_to_end(
-    tmp_path: Path, tiny_modernbert_dir: Path, monkeypatch
-) -> None:
-    # -- synthetic acquisition result standing in for the downloaded BIRD corpus --
-    data_dir = tmp_path / "data"
-    # The three SQLite files only need to exist for acquisition/introspection.
-    create_sqlite(data_dir / "train_dbs" / "shop" / "shop.sqlite", SHOP_DDL)
-    create_sqlite(data_dir / "train_dbs" / "warehouse" / "warehouse.sqlite", WAREHOUSE_DDL)
-    create_sqlite(data_dir / "dev_dbs" / "dev_shop" / "dev_shop.sqlite", SHOP_DDL)
-
-    train_rows = [
-        {"id": "t1", "source": "bird_train", "db_id": "shop", "question": "How many open tickets for Alice?", "evidence": "", "sql": "SELECT COUNT(*) FROM tickets WHERE status = 'open'"},
-        {"id": "t2", "source": "bird_train", "db_id": "shop", "question": "What is the total order amount for Bob?", "evidence": "", "sql": "SELECT SUM(amount) FROM orders JOIN customers ON orders.customer_id = customers.id WHERE customers.name = 'Bob'"},
-        {"id": "t3", "source": "bird_train", "db_id": "warehouse", "question": "Total revenue of all stores", "evidence": "", "sql": "SELECT SUM(revenue) FROM sales"},
-        {"id": "t4", "source": "bird_train", "db_id": "warehouse", "question": "How many stores are in the East region?", "evidence": "", "sql": "SELECT COUNT(*) FROM stores JOIN regions ON stores.region_id = regions.id WHERE regions.region_name = 'East'"},
-    ]
-    dev_rows = [
-        {"id": "d1", "source": "bird_dev", "db_id": "dev_shop", "question": "How many open tickets?", "evidence": "", "sql": "SELECT COUNT(*) FROM tickets WHERE status = 'open'"},
-    ]
-
-    def _write_jsonl(rows: list[dict], path: Path) -> Path:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
-        return path
-
-    acq = DatasetAcquisitionResult(
-        bird_train_jsonl=_write_jsonl(train_rows, data_dir / "prepared" / "bird_train.jsonl"),
-        bird_train_db_root=data_dir / "train_dbs",
-        bird_dev_jsonl=_write_jsonl(dev_rows, data_dir / "prepared" / "bird_dev.jsonl"),
-        bird_dev_db_root=data_dir / "dev_dbs",
-    )
-
-    def fake_acquire(cfg_data):
-        return acq
-
-    monkeypatch.setattr("nl2sql.pipeline.acquire_all_datasets", fake_acquire)
-
-    cfg = make_engine_config(tmp_path, tiny_modernbert_dir, epochs=1, stage="parser")
-    pipeline = NL2SQLPipeline(cfg)
-
-    summary = pipeline.prepare_data()
-    assert summary["train_examples"] + summary["val_examples"] == 4
-    assert summary["test_examples"] == 1
-    assert summary["cached_databases"] == 3
-    # Config snapshot persisted for reproducibility
-    assert (Path(cfg.training.output_dir) / "config_snapshot.yaml").exists()
-
-    results = pipeline.train(stage="parser")
-    assert "parser" in results and results["parser"]["history"]
-
-    # Evaluate with a parser oracle so the answer path exercises compile/execute/metrics
-    q2sql = {r.question: r.sql for r in pipeline.val_records + pipeline.test_records}
-
-    def fake_generate(self, source_text, bundle, tables, value_matches, **kwargs):
-        for q, s in q2sql.items():
-            if q in source_text:
-                return [s]
-        return ["SELECT 1"]
-
-    monkeypatch.setattr(StructuredParser, "generate_candidates", fake_generate)
-
-    metrics_val = pipeline.evaluate(split="val", use_oracle_evidence=False)
-    assert metrics_val.total_examples == len(pipeline.val_records)
-    assert metrics_val.execution_accuracy > 0.5
-    assert (Path(cfg.training.output_dir) / "eval" / "val_no_evidence.json").exists()
-
-    metrics_test = pipeline.evaluate(split="test", use_oracle_evidence=True)
-    assert metrics_test.total_examples == 1
-
-    # Hub upload is a no-op when disabled
-    assert pipeline.push_artifacts() is None
 
 
 def test_requested_cuda_is_checked_before_training(engine_config, monkeypatch):

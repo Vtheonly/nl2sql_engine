@@ -109,3 +109,16 @@ def test_real_store_batched_roundtrip_and_lost_server_ack(tmp_path,monkeypatch):
     cache.get('v2','one',lambda _:pytest.fail('Must reuse completed cache'))
     cache.flush()
     assert api.commits==1
+
+
+def test_auto_discovered_repo_honors_persisted_quota_before_write_probe(tmp_path):
+    import time
+    quota=tmp_path/'quota.json'
+    quota.write_text(json.dumps({'owner/nl2sql-state':time.time()+3600}))
+    class Api:
+        def whoami(self):return {'name':'owner'}
+        def repo_info(self,*a,**k):return SimpleNamespace(private=True,sha='old',siblings=[])
+        def upload_file(self,**kwargs):pytest.fail('Known exhausted quota must prevent another write probe')
+    store=HubStore(HubConfig(repo_id=None,sync_state_dir=tmp_path),api=Api())
+    with pytest.raises(OSError,match='cooling down'):
+        store.initialize()

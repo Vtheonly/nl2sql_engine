@@ -80,16 +80,24 @@ class HubStore:
         self._next_commit = 0.0
         self._state_path = (Path(cfg.sync_state_dir) / "quota.json"
                             if getattr(cfg, "sync_state_dir", None) else None)
+        self._load_quota()
+
+    def _load_quota(self):
         if self._state_path and self._state_path.exists():
             try:
-                self._next_commit = float(json.loads(self._state_path.read_text())[self.repo_id])
-            except (ValueError, KeyError, OSError):
+                self._next_commit=float(json.loads(self._state_path.read_text()).get(self.repo_id,0))
+            except (ValueError,TypeError,OSError):
                 pass
 
     def _cooldown(self, until):
         self._next_commit = until
         if self._state_path:
-            atomic_json(self._state_path, {self.repo_id: until})
+            try:
+                state=json.loads(self._state_path.read_text()) if self._state_path.exists() else {}
+                if not isinstance(state,dict):state={}
+            except (ValueError,OSError):state={}
+            state[self.repo_id]=until
+            atomic_json(self._state_path,state)
 
     def _commit(self, fn):
         delay = self._next_commit - time.time()
@@ -148,6 +156,7 @@ class HubStore:
         if not self.repo_id:
             self.repo_id = f"{who['name']}/nl2sql-state"
             self.cfg.repo_id = self.repo_id
+        self._load_quota()
         try:
             self.refresh()
             logger.info("Found existing private storage: %s", self.repo_id)

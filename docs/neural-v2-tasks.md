@@ -1,33 +1,54 @@
-# Neural V2 task registry
+# V2 task registry
 
-Continuation of `neural-nl2sql-v2-handoff.md`, based on persistence branch `02bb1aa`.
-V1 has not been replaced in the serving engine. V2 is opt-in and experimental.
-A compiler feature is not a learned/generalization claim.
+`main` is the single canonical branch and V2 is the only supported semantic
+implementation. V1 code and its benchmark remain recoverable through Git history.
+Notebook, CLI, Python pipeline and authenticated server share the same V2 model.
 
-| ID | Priority | Dependencies | Work | Implementation / test status | Evidence / blocker |
-|---|---|---|---|---|---|
-| V2-P0 | P0 | Existing persistence | Durable pending uploads, destination-specific sync acknowledgements, bounded cache batches, quota cooldown, optimistic commit lease, lost-response recovery | Implemented; offline fault injection passes | `test_v2_persistence.py`; real private Hub unavailable without HF_TOKEN |
-| V2-P1 | P1 | V2-P0 | Versioned expression IR, alpha-renamed bindings, exact schema spelling, scope resolution, structural labels and separate caches | Implemented; execution oracles and grammar replay pass | `test_v2_ir.py`; real Spider sample coverage recorded in verification report |
-| V2-P2 | P1 | V2-P1 | Shared encoder, relational graph, relation biases, bidirectional cross-attention, fusion, learned retrieval, schema/value pointers and structural decoder | Implemented; gradients, actual CPU optimization, save/load and exact interruption recovery verified | `test_v2_neural.py`, `test_v2_training.py`, `scripts/train_v2_smoke.py`; held-out composition accuracy pending |
-| V2-P3 | P2 | V2-P2 | Advanced SQL and recursive representation | IR/action reconstruction and SQLite oracles implemented | Recursive CTE, nested/correlated queries, windows, set operations tested as structural/compiler features; learned held-out recursion NOT established |
-| V2-P4 | P2 | V2-P2 | Verifier training with executable wrong SQL, confidence head, temperature fitting and risk policy | Implemented; real-data smoke and calibration evidence tracked separately | Controlled mutations plus actual decoder candidates; independent reliability validation and ranking quality pending |
-| V2-P5 | P2 | V2-P0–P4 | Stage selector, V2 engine, authenticated API, schema-only registration, notebook, component resume and embedding persistence | Implemented; contract/API/resume tests pass | `scripts/train_v2.py`, existing `notebooks/train_nl2sql.ipynb`, `v2/runtime.py`; no production promotion |
-| V2-P6 | P2 | V2-P1–P5 | Full regression, CI CPU training, real-data smoke, equal-denominator benchmark | Local verification implemented; GitHub CI and exact measured results in report | T4 VRAM/fp16 and real private Hub recovery need an authorized runtime/token |
-| V2-P7 | P3 | Verified V2 quality | Adaptive large-schema retrieval, beam efficiency, ablations, broad compositional corpus, complete metric suite | Pending | Explicit 512-schema-node/4096-candidate/64-binding resource bounds currently abstain; no silent pruning |
+| ID | Work | Current status | Evidence / remaining gate |
+|---|---|---|---|
+| V2-P0 | Durable cache/upload recovery, quota handling and artifact integrity | Implemented and fault-tested; reviewed old schema/record fingerprints preserved | Restart, lost commit acknowledgement, per-repository quota, cache checksum and destination tests; live private-HF validation remains |
+| V2-P1 | Typed query IR, compiler, scope resolution and structural supervision | Implemented | Independent SQLite oracles; unsupported examples retained in coverage/evaluation denominators |
+| V2-P2 | Shared encoder, graph, relation-aware attention, cross-attention, fusion, pointers and structural decoder | Implemented and optimized on CPU | Gradient/save-load/recovery proofs; exact block-attention output/gradient equivalence; full quality/VRAM measurement remains |
+| V2-P3 | Recursive and composed query data / grammar | Implemented for the tested grammar | Six database families with independent Python result oracles, disjoint splits, cycles, nested/self joins, windows and composed recursion; learned held-out accuracy remains a training/evaluation gate |
+| V2-P4 | Executable semantic negatives, neural verification, calibrated abstention | Implemented | Real CPU training; no feasible high-accuracy policy in the tiny run, so the runtime abstains |
+| V2-P5 | One V2 pipeline/server/notebook/CLI, DDL/JSON registration, permissions and component resume | Implemented | Deleted V1 classifier/heads/fallbacks; public-entry-point, registration, scope/policy and source-weight tests |
+| V2-P6 | Local and GitHub verification; consolidate into main | Local verification complete; CI gates merge/cleanup | Two Python versions, real optimization and benchmark smoke. Main-only cleanup checks ancestry and uses atomic ref leases |
+| V2-P7 | Full training, advanced feature breadth and deployment acceptance | Open | See explicit remaining work below |
 
-## Remaining acceptance work
+## Fixed during canonical consolidation
 
-- Full BIRD/Spider training and same-database-disjoint V1/V2 quality comparison.
-- Learned held-out recursion, self-joins, nested/window/set combinations and renamed schemas.
-- Strong semantic verifier performance against model-generated mistakes, including fanout and NULL/duplicate errors.
-- Independent calibration validation and deployment-specific selective-risk thresholds.
-- Adaptive expansion beyond the explicit schema bound, sparse/hierarchical attention, hard-negative retrieval mining and ablations.
-- Full neural temporal/value normalization, type inference, partial-tree scope/pointer masks and SQL feature/dialect coverage.
-- Composite-constraint identity is not present in the existing SchemaBundle; the graph currently encodes its individual column edges.
-- Real T4 memory/throughput and CUDA fp16 optimization; CPU autocast does not establish GPU compatibility.
-- Live private-Hub tests for actual quota exhaustion, concurrent writers, fresh/existing credentials and interruption recovery.
-- All nine responsibilities have trainable code paths; this is not evidence of benchmark-level accuracy for all nine.
+- Replaced the V1 public server/training routes and removed architecture selection.
+- Removed whole-query template classification, fixed semantic fusion and automatic
+  join/fanout/LIMIT rewriting from supported inference.
+- Replaced untyped child construction with field-type and active-binding masks.
+  Schema pointers distinguish identically named columns on different tables.
+- Removed the old 512-node limit. Block attention retains every visible schema node
+  up to configured resource bounds and shares immutable metadata during beam search.
+- Applied server table/column policies before schema/value encoding and again in SQL
+  compilation. Added bounded input allocation and schema-only DDL registration.
+- Honored configured microbatch sizes and correctly normalized partial accumulation
+  windows and validation losses. Preserved exact interrupted-training recovery.
+- Required pretrained weights at configured sources; downloaded `.bin` when no
+  safetensors exist. Recorded encoder tensor provenance rather than silently using
+  a random encoder from configuration alone.
+- Preserved reviewed compatible preprocessing keys, archived older model/optimizer
+  state during migrations, and transferred compatible legacy encoder tensors only.
 
-## Preservation boundaries
+## Remaining work beyond simply running training
 
-Original acquisition/preprocessing modules and the V1 trainer/query-plan classifier are retained. New structural targets, graph files and schema embeddings use `preprocessing/v2/*`. V2 training lives in `<existing-run>/neural_v2` and `training/neural-v2` remotely; V1 optimizer state is never loaded into it. Compatible V1 linker encoder weights can initialize the shared backbone. Existing keys for V1 schema/processed artifacts are unchanged by the V2 parser. Checkpoint retention follows the existing configured policy; superseded verifier checkpoints are archived when the parser is extended.
+- Live private-HF authentication, upload/restore, quota exhaustion and concurrent
+  writer tests need credentials and quota. Offline fault tests are not live proof.
+- Full-schema T4 fp16 VRAM, throughput and interruption measurements need a GPU.
+- Independent calibration/ranking, schema generalization, recursion and composition
+  benchmarks require adequate trained weights and held-out evaluation, plus ablations.
+- The compiler uses an explicit tested SQL production/function vocabulary. Additional
+  dialect-specific functions and broader temporal/currency normalization need
+  supervised data and implementation/coverage before they can be claimed supported.
+- PostgreSQL/MySQL driver-specific bounded execution and permission integration
+  remain open; SQLite execution and schema-only SQL compilation are available.
+- Composite foreign keys are represented by their column edges; full constraint-group
+  identity in the schema interchange format remains an extension.
+
+Canonical status identifies the supported implementation. It does not certify model
+accuracy or completion of every feature family from the original full-architecture
+request. [Verification](canonical-v2-verification.md) records measured results.

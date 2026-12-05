@@ -4,7 +4,6 @@ from pathlib import Path
 import pytest
 import torch
 
-from nl2sql.compiler.sql_compiler import SQLSecurityError, compile_and_validate_sql
 from nl2sql.db.introspect import introspect_database
 from nl2sql.db.value_index import ValueIndex
 from nl2sql.training.checkpoint import CheckpointManager
@@ -43,36 +42,6 @@ def test_introspect_infers_missing_fks_and_value_index(tmp_path: Path) -> None:
     hit_vals = {(h.table_name, h.column_name, h.value) for h in hits}
     assert ("tickets", "status", "open") in hit_vals
     assert ("customers", "name", "Alice") in hit_vals
-
-
-def test_sqlglot_compiler_join_synthesis_fanout_and_security(tmp_path: Path) -> None:
-    db_file = tmp_path / "shop.sqlite"
-    url = _create_sample_sqlite(db_file)
-    bundle = introspect_database(url, db_id="shop", infer_missing_fks=True)
-
-    # 1. Missing ON clause repaired deterministically
-    res = compile_and_validate_sql("SELECT customers.name, orders.amount FROM customers JOIN orders", bundle)
-    assert "ON" in res.sql.upper()
-    assert len(res.join_repairs) == 1
-
-    # 2. Diverging 1:N tables aggregated together: auto CTE pre-aggregation now
-    # REWRITES the query (per-parent pre-aggregated CTEs + LEFT JOINs) instead of
-    # only flagging it: the ambiguity flag disappears and the warning records the
-    # rewrite, so the engine no longer abstains on a provably fixable query.
-    fan = compile_and_validate_sql(
-        "SELECT c.name, SUM(orders.amount), COUNT(tickets.id) FROM customers c "
-        "JOIN orders ON c.id = orders.customer_id JOIN tickets ON c.id = tickets.customer_id GROUP BY c.name",
-        bundle,
-    )
-    assert "WITH" in fan.sql.upper() and "__preagg_" in fan.sql.lower()
-    assert fan.ambiguity_flags == []
-    assert any("cte pre-aggregation" in w.lower() for w in fan.fanout_warnings)
-
-    # 3. DML / RBAC blocked deterministically
-    with pytest.raises(SQLSecurityError):
-        compile_and_validate_sql("DROP TABLE orders", bundle)
-    with pytest.raises(SQLSecurityError):
-        compile_and_validate_sql("SELECT * FROM orders", bundle, allowed_tables={"customers"})
 
 
 def test_checkpoint_save_and_rng_resume(tmp_path: Path) -> None:

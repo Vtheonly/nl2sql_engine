@@ -30,6 +30,8 @@ def secret_token():
 
 
 def create_pipeline(settings, config_file="configs/default_train.yaml"):
+    if settings.get("architecture", "v2") != "v2":
+        raise ValueError("V2 is the only supported architecture")
     root = Path(settings.get("work_dir", "/content/nl2sql-work"))
     mode = settings.get("mode", "full")
     if mode not in ("full", "cpu_debug"):
@@ -38,7 +40,7 @@ def create_pipeline(settings, config_file="configs/default_train.yaml"):
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() and mode == "full" else "cpu"
     precision = ("bf16" if device == "cuda" and torch.cuda.is_bf16_supported() else "no")
-    if settings.get("architecture") == "v2" and device == "cuda" and precision == "no":
+    if device == "cuda" and precision == "no":
         precision = "fp16"
     run_name = settings.get("run_name", "structured_v2")
     if not run_name or run_name in (".", "..") or Path(run_name).name != run_name or "\\" in run_name:
@@ -48,10 +50,10 @@ def create_pipeline(settings, config_file="configs/default_train.yaml"):
         "data": {"data_dir": str(root / "data"), "use_bird": mode == "full", "use_spider": mode == "cpu_debug",
                  "max_samples_per_split": 32 if mode == "cpu_debug" else None,
                  "preprocessing_shard_size": settings.get("shard_size", 128)},
-        "models": {"linker_max_length": 512, "verifier_max_length": 256},
-        "training": {"stage": "all", "device": device, "mixed_precision": precision,
+        "models": {},
+        "training": {"stage": settings.get("components", "all"), "device": device, "mixed_precision": precision,
                      "epochs": settings.get("epochs", 1 if mode == "cpu_debug" else 3),
-                     "batch_size": settings.get("batch_size", 2), "grad_accum_steps": settings.get("grad_accum_steps", 4),
+                     "batch_size": settings.get("batch_size", 1), "grad_accum_steps": settings.get("grad_accum_steps", 4),
                      "learning_rate": settings.get("learning_rate", 5e-5), "num_workers": 0,
                      "gradient_checkpointing": device == "cuda",
                      "save_every_steps": settings.get("save_every_steps", 50),
@@ -75,7 +77,7 @@ def create_pipeline(settings, config_file="configs/default_train.yaml"):
         store = None
     # Pin each data source separately: unrelated source updates do not invalidate
     # schema caches whose database contents are unchanged.
-    if settings.get("resolve_sources", True):
+    if settings.get("resolve_sources", settings.get("operation") != "infer"):
         api = HfApi(token=cfg.hub.token or os.environ.get("HF_TOKEN"))
         repos = []
         if cfg.data.use_bird:
@@ -86,16 +88,18 @@ def create_pipeline(settings, config_file="configs/default_train.yaml"):
             revision = cfg.data.dataset_revisions.get(repo, cfg.data.dataset_revision)
             cfg.data.dataset_revisions[repo] = api.dataset_info(repo, revision=revision).sha
             logger.info("Pinned dataset %s @ %s", repo, cfg.data.dataset_revisions[repo])
-        fields = (("linker_model_id",) if settings.get("architecture") == "v2" else
-                  ("embedder_model_id", "linker_model_id", "verifier_model_id"))
+        fields = () if settings.get("operation") in ("prepare","evaluate","infer") else ("encoder_model_id",)
         for field in fields:
             model_id = getattr(cfg.models, field)
             if Path(model_id).is_dir():
                 continue
-            revision = api.model_info(model_id).sha
+            info = api.model_info(model_id)
+            revision = info.sha
+            safe = any(getattr(f,"rfilename","").endswith(".safetensors") for f in getattr(info,"siblings",[]) or [])
+            weights = "*.safetensors" if safe else "pytorch_model*.bin"
             logger.info("Cache/download encoder %s @ %s", model_id, revision)
             local = snapshot_download(model_id, revision=revision,
-                    allow_patterns=["*.json", "*.txt", "*.model", "*.safetensors"],
+                    allow_patterns=["*.json", "*.txt", "*.model", weights],
                     ignore_patterns=["onnx/*", "openvino/*", "coreml/*"], token=cfg.hub.token)
             setattr(cfg.models, field, local)
     logger.info("Run %s | mode=%s device=%s precision=%s local=%s", run_name, mode, device, precision, root)

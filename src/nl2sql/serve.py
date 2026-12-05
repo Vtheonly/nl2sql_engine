@@ -17,7 +17,7 @@ def build_engine(
     device: Optional[str] = None,
 ) -> NL2SQLEngine:
     cfg = load_config(config_path)
-    art = Path(artifacts_dir) if artifacts_dir else Path(cfg.training.output_dir) / "artifacts"
+    art = Path(artifacts_dir) if artifacts_dir else Path(cfg.training.output_dir) / "neural_v2" / "model"
     return NL2SQLEngine(cfg, artifacts_dir=art, device=device)
 
 
@@ -36,7 +36,7 @@ def register_databases_at_startup(engine: NL2SQLEngine, db_specs: list[str], cac
             raise SystemExit(f"Invalid --db spec {spec!r}: expected NAME=CONNECTION_URL (e.g. shop=sqlite:///shop.sqlite)")
         engine.register_database(db_id, url, cache_dir=cache_dir)
         registered.append(db_id)
-        logger.info("Registered database '%s' from CLI (%s).", db_id, url)
+        logger.info("Registered database '%s' from CLI.", db_id)
     return registered
 
 
@@ -46,7 +46,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         description="Serve the NL2SQL engine FastAPI app (/health, /register, /query).",
     )
     parser.add_argument("--config", default="configs/default_train.yaml", help="Engine config YAML")
-    parser.add_argument("--artifacts", default=None, help="Artifacts dir (defaults to <output_dir>/artifacts)")
+    parser.add_argument("--artifacts", default=None, help="V2 model directory (defaults to <output_dir>/neural_v2/model)")
     parser.add_argument(
         "--db",
         action="append",
@@ -60,6 +60,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         default=None,
         help="Schema/value-index cache dir for --db registrations (defaults to <data_dir>/schema_caches)",
     )
+    parser.add_argument("--schema",action="append",default=[],help="Register a SchemaBundle JSON without a live database")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--device", default=None, help="cuda / cpu (default: auto)")
@@ -69,6 +70,8 @@ def main(argv: Optional[list[str]] = None) -> None:
     if args.db_specs:
         cache_dir = Path(args.cache_dir) if args.cache_dir else Path(engine.cfg.data.data_dir) / "schema_caches"
         register_databases_at_startup(engine, args.db_specs, cache_dir)
+    from nl2sql.db.introspect import SchemaBundle
+    for schema_path in args.schema:engine.register_schema(SchemaBundle.load(schema_path))
     app = create_app(engine)
     logger.info("Serving NL2SQL engine on %s:%d (models_loaded=%s)", args.host, args.port, engine.models_loaded)
     import uvicorn

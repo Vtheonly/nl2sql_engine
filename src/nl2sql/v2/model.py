@@ -15,6 +15,7 @@ from torch.nn import functional as F
 from transformers import AutoConfig, AutoModel
 from nl2sql.v2.grammar import ACTION_NAMES, ACTION_ID, GrammarState
 from nl2sql.v2.graph import RelationGraph, RELATIONS
+from nl2sql.v2.attention import block_attention
 from nl2sql.v2.ir import IRValidationError
 from nl2sql.v2.grammar import dynamic_candidates
 from nl2sql.db.introspect import SchemaBundle
@@ -22,12 +23,13 @@ from nl2sql.v2 import IR_VERSION, GRAMMAR_VERSION
 
 
 class NeuralParser(nn.Module):
-    def __init__(self, encoder, hidden=128, heads=4, dropout=0.1):
+    def __init__(self, encoder, hidden=128, heads=4, dropout=0.1,attention_chunk_size=64):
         super().__init__()
         if hidden % heads:
             raise ValueError('Hidden dimension must be divisible by attention heads')
         self.encoder=encoder
         self.hidden,self.heads,self.dropout=hidden,heads,dropout
+        self.attention_chunk_size=attention_chunk_size
         self.projection=nn.Linear(encoder.config.hidden_size,hidden)
         self.graph=RelationGraph(hidden)
         self.relation_bias=nn.Embedding(len(RELATIONS),heads)
@@ -83,13 +85,12 @@ class NeuralParser(nn.Module):
     def encode_schema(self,graph,tokenizer):
         raw=self._texts(graph.texts,tokenizer)
         g=self.graph(raw,graph)
-        bias=g.new_zeros(self.heads,len(g),len(g))
-        src,dst=graph.edges.to(self.device)
-        bias[:,dst,src]=self.relation_bias(graph.types.to(self.device)).T.to(bias.dtype)
-        s=self.schema_attention(g[None],g[None],g[None],attn_mask=bias,need_weights=False)[0]
+        relations=self.relation_bias(graph.types.to(self.device))*graph.confidence.to(self.device)[:,None]
+        s=block_attention(self.schema_attention,g[None],g[None],g[None],
+                          self.attention_chunk_size,(graph.edges,relations))
         return {'raw':raw,'g':g,'s':s}
 
-    def encode(self,question,bundle,candidates,graph,tokenizer,max_nodes=512,max_candidates=4096,max_question_tokens=512,schema_memory=None):
+    def encode(self,question,bundle,candidates,graph,tokenizer,max_nodes=16384,max_candidates=65536,max_question_tokens=512,schema_memory=None):
         if not graph.texts or len(graph.texts)>max_nodes or len(candidates)>max_candidates:
             raise IRValidationError('Explicit schema/candidate resource bound exceeded')
         data=tokenizer(question,return_tensors='pt',return_offsets_mapping=True,truncation=False)
@@ -99,8 +100,8 @@ class NeuralParser(nn.Module):
         q=self.encode_ids(data)
         encoded=schema_memory if schema_memory is not None else self.encode_schema(graph,tokenizer)
         raw,g,s=encoded['raw'],encoded['g'],encoded['s']
-        qc=self.q_to_s(q,s,s,need_weights=False)[0]
-        sc=self.s_to_q(s,q,q,need_weights=False)[0]
+        qc=block_attention(self.q_to_s,q,s,s,self.attention_chunk_size)
+        sc=block_attention(self.s_to_q,s,q,q,self.attention_chunk_size)
         gate=torch.sigmoid(self.fusion(torch.cat([raw[None],s,sc],-1)))
         fused=self.fusion_norm(gate*sc+(1-gate)*g[None])
         q=q+qc
@@ -134,7 +135,7 @@ class NeuralParser(nn.Module):
             else:
                 embeddings.append(extra_map[i])
         return {'q':q,'s':fused,'c':torch.stack(embeddings), 'retrieval':scores,
-                'dense':dense,'start':start,'end':end,'span_tokens':span_tokens}
+                'dense':dense,'start':start,'end':end,'span_tokens':span_tokens,'bundle':bundle}
 
     def step(self,memory,previous,previous_pointer,state,history):
         prev=self.actions(torch.tensor(previous,device=self.device))[None]
@@ -150,7 +151,7 @@ class NeuralParser(nn.Module):
     def teacher(self,memory,actions,pointers,candidates,link_labels=None):
         state=memory['q'].mean(1)
         history=state[:,None]
-        grammar=GrammarState(max_actions=max(2048,len(actions)+1))
+        grammar=GrammarState(max_actions=max(2048,len(actions)+1),bundle=memory.get('bundle'))
         previous=ACTION_ID['BOS']; previous_pointer=-100
         action_losses=[]; pointer_losses=[]; span_losses=[]
         correct=0
@@ -200,7 +201,7 @@ class NeuralParser(nn.Module):
         if not self.trained_updates.item():
             raise IRValidationError('V2 parser has no trained updates')
         initial=memory['q'].mean(1)
-        beams=[(0.,GrammarState(max_actions=max_actions),initial,initial[:,None],ACTION_ID['BOS'],-100)]
+        beams=[(0.,GrammarState(max_actions=max_actions,bundle=bundle,allowed_tables=allowed_tables,allowed_columns=allowed_columns),initial,initial[:,None],ACTION_ID['BOS'],-100)]
         finished=[]; deadline=time.monotonic()+timeout_sec
         for _ in range(max_actions):
             expanded=[]
@@ -253,19 +254,23 @@ class NeuralParser(nn.Module):
         torch.save(self.state_dict(),path/'weights.pt.tmp')
         os.replace(path/'weights.pt.tmp',path/'weights.pt')
         (path/'v2.json').write_text(json.dumps({'ir':IR_VERSION,'grammar':GRAMMAR_VERSION,
-             'actions':ACTION_NAMES,'terminal_keys':self.terminal_keys,'hidden':self.hidden,'heads':self.heads,'dropout':self.dropout,
+             'attention_chunk_size':self.attention_chunk_size,'actions':ACTION_NAMES,'terminal_keys':self.terminal_keys,'hidden':self.hidden,'heads':self.heads,'dropout':self.dropout,
              'parameters':self.parameter_report()}))
 
     @classmethod
-    def from_pretrained(cls,path):
+    def from_pretrained(cls,path,allow_grammar_migration=False):
         path=Path(path);meta=json.loads((path/'v2.json').read_text())
-        if meta['ir']!=IR_VERSION or meta['grammar']!=GRAMMAR_VERSION or meta['actions']!=ACTION_NAMES:
+        migration=meta['grammar']!=GRAMMAR_VERSION
+        if meta['ir']!=IR_VERSION or (migration and not (allow_grammar_migration and meta['grammar']==1)) or meta['actions']!=ACTION_NAMES:
             raise ValueError('Incompatible V2 grammar; optimizer/weights cannot be resumed')
         model=cls(AutoModel.from_config(AutoConfig.from_pretrained(path/'encoder')),
-                  meta['hidden'],meta['heads'],meta['dropout'])
+                  meta['hidden'],meta['heads'],meta['dropout'],meta.get('attention_chunk_size',64))
         if meta.get('terminal_keys') != [list(x) for x in model.terminal_keys]:
             raise ValueError('Incompatible SQL terminal symbol vocabulary')
         model.load_state_dict(torch.load(path/'weights.pt',map_location='cpu',weights_only=True))
+        if migration:
+            model.verifier_updates.zero_();model.calibrated.fill_(False);model.threshold.fill_(1.)
+            model.migration_info={'source_grammar':meta['grammar'],'target_grammar':GRAMMAR_VERSION,'weights_copied':'all compatible tensors','optimizer_compatible':False}
         return model
 
     def transfer_encoder(self,encoder):

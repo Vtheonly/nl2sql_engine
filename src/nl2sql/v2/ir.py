@@ -119,6 +119,8 @@ def _to_expression(value, depth=0, budget=None):
 def validate_expression(tree, bundle: SchemaBundle, allowed_tables=None, allowed_columns=None):
     if not isinstance(tree, (exp.Select, exp.SetOperation)):
         raise IRValidationError('Expected one read-only query')
+    if any(c.db or c.catalog for c in tree.find_all(exp.Column)):
+        raise IRValidationError('Cross-database column reference forbidden')
     # Unknown productions include every write/DDL/command and anonymous function.
     _from_expression(tree)
     allowed = {x.lower() for x in allowed_tables} if allowed_tables is not None else None
@@ -131,7 +133,7 @@ def validate_expression(tree, bundle: SchemaBundle, allowed_tables=None, allowed
                 if table is None:
                     raise IRValidationError(f'Unknown table:{source.name}')
                 if allowed is not None and table.name.lower() not in allowed:
-                    raise IRValidationError('Table access denied')
+                    raise IRValidationError('Table access denied (RBAC)')
     schema = {t.name: {c.name: c.data_type for c in t.columns} for t in bundle.tables}
     try:
         # Validate unknown/ambiguous columns, CTE outputs and correlated references.
@@ -140,6 +142,7 @@ def validate_expression(tree, bundle: SchemaBundle, allowed_tables=None, allowed
     except Exception as exc:
         raise IRValidationError(f'scope_or_type:{type(exc).__name__}') from exc
     if allowed_columns is not None:
+        allowed_columns={name.casefold():columns for name,columns in allowed_columns.items()}
         for scope in traverse_scope(qualified):
             for column in scope.columns:
                 source = scope.sources.get(column.table)
@@ -149,7 +152,7 @@ def validate_expression(tree, bundle: SchemaBundle, allowed_tables=None, allowed
                     source = outer.sources.get(column.table)
                     outer = outer.parent
                 if isinstance(source, exp.Table):
-                    permitted = {c.lower() for c in allowed_columns.get(source.name, [])}
+                    permitted = {c.lower() for c in allowed_columns.get(source.name.casefold(), [])}
                     if column.name.lower() not in permitted:
                         raise IRValidationError('Column access denied')
     return qualified
@@ -223,7 +226,10 @@ class QueryIR:
     def from_sql(cls, sql, bundle, dialect=None):
         if len(sql) > 100000:
             raise IRValidationError('SQL resource bound exceeded')
-        statements = sqlglot.parse(sql, read=dialect or bundle.dialect)
+        try:
+            statements = sqlglot.parse(sql, read=dialect or bundle.dialect)
+        except (sqlglot.errors.SqlglotError,ValueError,RecursionError) as exc:
+            raise IRValidationError('Invalid SQL syntax') from exc
         if len(statements) != 1 or statements[0] is None:
             raise IRValidationError('Expected exactly one statement')
         tree = statements[0]

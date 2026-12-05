@@ -4,7 +4,6 @@ and preparation (schema caches, gold target extraction, splits) tests.
 All network operations run against a local HTTP server with Range support, and
 Hugging Face ``load_dataset`` calls are faked, so these tests run fully offline.
 """
-from __future__ import annotations
 
 import json
 from functools import partial
@@ -17,21 +16,8 @@ from pathlib import Path
 import pytest
 
 from nl2sql.datasets import acquire as acquire_mod
-from nl2sql.datasets.acquire import (
-    DatasetIntegrityError,
-    acquire_all_datasets,
-    download_file_resumable,
-    extract_zip_recursive,
-)
-from nl2sql.datasets.prepare import (
-    EmbedderDataset,
-    ExampleRecord,
-    LinkerDataset,
-    ParserDataset,
-    extract_gold_schema_targets,
-    perturb_schema_bundle,
-    prepare_records,
-)
+from nl2sql.datasets.acquire import DatasetIntegrityError, acquire_all_datasets, download_file_resumable, extract_zip_recursive
+from nl2sql.datasets.prepare import ExampleRecord, extract_gold_schema_targets, perturb_schema_bundle, prepare_records
 from nl2sql.config import DataConfig
 
 from conftest import SHOP_DDL, WAREHOUSE_DDL, create_sqlite
@@ -324,40 +310,3 @@ def _make_record(bundle_db: str, sql: str, bundle) -> ExampleRecord:
         question="How many open tickets for Alice?", evidence="hint", sql=sql,
         gold_tables=g_tbls, gold_columns=g_cols,
     )
-
-
-def test_dataset_classes_shapes(shop_bundle, tmp_path: Path) -> None:
-    from nl2sql.db.value_index import ValueIndex
-
-    v_idx = ValueIndex(tmp_path / "vi.sqlite")
-    v_idx.build_from_db(f"sqlite:///{(tmp_path / 'shop.sqlite').resolve()}", shop_bundle)
-    caches = {"shop": (shop_bundle, v_idx)}
-    records = [
-        _make_record("shop", "SELECT COUNT(*) FROM tickets WHERE status = 'open'", shop_bundle),
-        _make_record("shop", "SELECT SUM(o.amount) FROM orders o JOIN customers c ON o.customer_id = c.id", shop_bundle),
-    ]
-
-    emb = EmbedderDataset(records, caches)
-    assert len(emb) > 0 and set(emb[0].keys()) == {"query", "positive"}
-
-    linker = LinkerDataset(records, caches, perturb_prob=0.0, seed=1)
-    item = linker[0]
-    assert set(item.keys()) == {"question", "evidence", "value_matches", "bundle", "table_items", "col_items"}
-    n_tables = len(item["table_items"])
-    n_cols = len(item["col_items"])
-    assert n_tables == len(shop_bundle.tables)
-    assert n_cols == sum(len(t.columns) for t in shop_bundle.tables)
-    assert sum(it["label"] for it in item["table_items"]) == 1.0  # tickets
-    assert sum(it["label"] for it in item["col_items"]) == 1.0  # tickets.status
-
-    parser = ParserDataset(records, caches, perturb_prob=0.0, seed=1)
-    pitem = parser[0]
-    assert "Question:" in pitem["source_text"] and "Schema:" in pitem["source_text"]
-    assert "tickets" in pitem["source_text"]
-    assert pitem["target_sql"].upper().startswith("SELECT")
-    assert any(t.name == "tickets" for t in pitem["selected_tables"])
-
-    from nl2sql.datasets.prepare import VerifierDataset
-
-    vd = VerifierDataset([{"question": "q", "schema_text": "s", "candidate_sql": "SELECT 1", "exec_status": "ok rows=1", "label": 1.0}])
-    assert len(vd) == 1 and vd[0]["label"] == 1.0

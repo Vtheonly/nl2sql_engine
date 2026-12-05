@@ -22,6 +22,7 @@ def organization(tmp_path):
 
 
 CASES=[
+ ('SELECT COUNT(DISTINCT dept) FROM employees',[(2,)]),
  ('SELECT name FROM employees WHERE salary>60 ORDER BY name',[('Ada',),('Dee',)]),
  ('SELECT e.name FROM employees e JOIN employees m ON e.manager_id=m.id WHERE m.name=\'Ada\' ORDER BY e.name',[('Ben',),('Dee',)]),
  ('SELECT name FROM employees WHERE salary>(SELECT AVG(salary) FROM employees) ORDER BY name',[('Ada',),('Dee',)]),

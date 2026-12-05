@@ -1,67 +1,52 @@
-# Experimental neural compositional V2
+# V2 usage
 
-Use branch `work/neural-compositional-v2`. The existing notebook now exposes
-`architecture` (`v1` or `v2`), `operation`, `components`, hardware mode and resume
-settings. Keep the original work directory and private HF repository. V2 artifacts
-are separate from V1; changing the parser does not invalidate raw data, schema
-bundles or processed records.
+Use `main`. There is one supported architecture and one public pipeline.
 
-```bash
-# Offline proof: real neural optimization, greedy actions, execution and reload.
-python scripts/train_v2_smoke.py --steps 160
-
-# Real Spider CPU smoke with a compact pretrained encoder.
-# Private storage is enabled by default and reads HF_TOKEN from Secrets/environment.
-python scripts/train_v2.py --mode cpu_debug --components all --epochs 1 \
-  --encoder prajjwal1/bert-tiny --repo-id YOUR_NAME/YOUR_PRIVATE_DATASET_REPO
-
-# Explicit local-only mode is available for testing.
-python scripts/train_v2.py --mode cpu_debug --components parser --local-only
-
-# Full data/T4 configuration, resumable in the same existing workspace.
-python scripts/train_v2.py --mode full --components parser --epochs 3 \
-  --work-dir /content/nl2sql-work --repo-id YOUR_NAME/YOUR_PRIVATE_DATASET_REPO
-
-# Independent later stages; compatible completed components are reused.
-python scripts/train_v2.py --mode full --components verifier --epochs 3 \
-  --work-dir /content/nl2sql-work --repo-id YOUR_NAME/YOUR_PRIVATE_DATASET_REPO
-python scripts/train_v2.py --mode full --components calibration --epochs 3 \
-  --work-dir /content/nl2sql-work --repo-id YOUR_NAME/YOUR_PRIVATE_DATASET_REPO
-
-python scripts/train_v2.py --operation evaluate --mode cpu_debug --local-only
-python scripts/train_v2.py --operation infer --model PATH/neural_v2/model \
-  --schema PATH/schema_bundle.json --question 'Your question'
+```python
+from nl2sql.colab import create_pipeline
+pipeline = create_pipeline({
+    "mode": "full", "components": "all", "epochs": 3,
+    "work_dir": "/content/nl2sql-work", "run_name": "structured_v2",
+    "repo_id": "YOUR_NAME/YOUR_PRIVATE_DATASET_REPO", "resume": True,
+})
+pipeline.prepare_data()
+pipeline.train()
+pipeline.evaluate(split="val", max_samples=100)
+pipeline.push_artifacts()
 ```
 
-Changing the encoder/configuration requires the same settings on subsequent
-commands. `--max-samples` limits each split for debugging; evaluation reports the
-actual denominator. `--operation prepare` builds and audits structural labels.
-A compatibility mismatch preserves files and requests a different run name rather
-than deleting work. Epoch extension retains compatible optimizer state. No Google
-Drive upload or mount is used.
+HF_TOKEN is loaded from Colab Secrets or the process environment. No Drive mount,
+Drive upload or public model-artifact upload is used. Raw dataset persistence is
+opt-in and requires redistribution authority. Keep the same workspace/run/repo to
+reuse compatible work. The established `<run>/neural_v2/model` and checkpoint layout
+is preserved so consolidation does not discard training artifacts.
 
-`V2Engine.register_schema` accepts the existing SchemaBundle JSON without a database
-connection or retraining. Server-side registrations may supply a local SQLite path,
-authorized indexed values, and table/column restrictions. `create_v2_app` requires
-`NL2SQL_API_TOKEN`; `/register` and `/query` require Bearer authentication. The
-schema-only endpoint cannot overwrite existing server registrations or permission
-policies. Only SQLite execution has been tested here; PostgreSQL/MySQL live-driver
-validation remains pending. JSON registration is implemented; a public DDL-to-schema
-registration endpoint remains pending.
+The existing notebook exposes `operation` (prepare/train/evaluate/infer),
+`components` (parser/verifier/calibration/all), CPU debug/full-data modes, batching,
+precision, resource monitoring and resume. It checks out `main`. The former V1
+architecture selector is rejected. Legacy encoder configuration names migrate to
+`models.encoder_model_id`; obsolete independent model settings are not serialized.
 
-The runtime requires parser and verifier training and fitted calibration. It returns
-explicit abstention when those artifacts are missing, when no valid tree is built,
-when the selective-risk policy rejects it, or when resource limits are exceeded.
-No V1 parser or executable-query heuristic is used as a hidden fallback. Calibration
-may fail if a tiny validation bank has only one outcome class; provide enough
-correct/incorrect executable candidates on held-out training databases.
+All CLI entry points delegate to `nl2sql.cli.main`:
 
-The action vocabulary contains expression productions, SQL field/control symbols
-and typed primitive terminals. Physical identifiers come from the supplied schema;
-values come from question spans and explicitly supplied indexed values. Alpha-renamed
-SQL bindings are finite grammar symbols, not database-specific names. SQLGlot only
-parses, qualifies and compiles structural decisions. It does not read questions.
-No general-purpose language model or SQL-text generator is used.
+```bash
+python scripts/train_colab.py --mode cpu_debug --encoder prajjwal1/bert-tiny --components all --epochs 1 --local-only
+python scripts/train_colab.py --operation prepare --mode cpu_debug --local-only
+python scripts/train_colab.py --operation evaluate --mode cpu_debug --encoder prajjwal1/bert-tiny --local-only
+python scripts/train_v2.py --operation infer --model PATH/neural_v2/model --schema PATH/schema_bundle.json --question 'Your question'
+```
 
-See [task registry](neural-v2-tasks.md) for remaining acceptance work and
-[verification report](neural-v2-verification.md) for actual measurements.
+Keep matching encoder/run/data settings when resuming. `prepare` does not load an
+encoder. Shared schema/value and processed-record caches are checksum-validated.
+Unsupported examples remain in split/evaluation denominators and coverage reports. The default supplemental corpus adds 6 training and 2 validation examples; its 4 held-out examples are evaluated separately with `split="compositional"`. Use `--without-compositional-data` for an original-benchmark-only run.
+Versioned structural labels occupy `preprocessing/v2/structural`; fixed inference
+embeddings occupy `preprocessing/v2/embeddings`.
+
+Both JSON and DDL schema-only registration require no database-specific retraining.
+The authenticated API cannot replace an existing server registration or permission
+policy. Server-side live SQLite registration is available; other dialects have
+static SQL compilation but require driver-specific execution validation.
+
+With no feasible calibrated answering policy, inference immediately abstains.
+A completed training loop is not evidence that a model is ready to answer correctly.
+See [verification](canonical-v2-verification.md) and [remaining work](neural-v2-tasks.md).

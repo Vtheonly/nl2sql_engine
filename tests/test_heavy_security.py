@@ -5,7 +5,6 @@ RBAC bypass attempts (aliases, subqueries, UNION, CTE shadowing), multi-statemen
 smuggling, unparseable input, read-only enforcement, resource-exhaustion bombs,
 row caps, and executor error paths.
 """
-from __future__ import annotations
 
 import sqlite3
 import time
@@ -215,41 +214,3 @@ class TestReadOnlyExecutor:
         sql = "SELECT 1 AS v FROM customers UNION ALL SELECT 2 FROM customers UNION ALL SELECT 3 FROM customers LIMIT 2000"
         ok, rows, _, _ = execute_sqlite_readonly(sec_db, sql, max_rows=5)
         assert ok is True and len(rows or []) == 5
-
-
-class TestCompilerLimitSemantics:
-    def test_limit_injected_when_missing(self, sec_bundle) -> None:
-        res = compile_and_validate_sql("SELECT * FROM customers", sec_bundle)
-        assert "LIMIT" in res.sql.upper()
-
-    def test_existing_limit_preserved(self, sec_bundle) -> None:
-        res = compile_and_validate_sql("SELECT * FROM customers LIMIT 5", sec_bundle)
-        assert "5" in res.sql and "200" not in res.sql
-
-    def test_order_by_survives_limit_injection(self, sec_bundle) -> None:
-        res = compile_and_validate_sql("SELECT name FROM customers ORDER BY name", sec_bundle)
-        upper = res.sql.upper()
-        assert "ORDER BY" in upper and "LIMIT" in upper
-        # ORDER BY must come before the injected LIMIT
-        assert upper.index("ORDER BY") < upper.index("LIMIT")
-
-    def test_aggregate_query_not_limited(self, sec_bundle) -> None:
-        res = compile_and_validate_sql("SELECT COUNT(*) FROM customers", sec_bundle)
-        assert "LIMIT" not in res.sql.upper()
-
-    def test_union_top_level_gets_guardrail_limit(self, sec_bundle) -> None:
-        # A top-level UNION previously escaped the production row guardrail
-        # entirely; it now receives the same LIMIT injection as a plain Select.
-        res = compile_and_validate_sql("SELECT id FROM customers UNION SELECT id FROM orders", sec_bundle)
-        assert "UNION" in res.sql.upper()
-        assert "LIMIT" in res.sql.upper()
-
-    def test_default_limit_zero_disables_injection(self, sec_bundle) -> None:
-        res = compile_and_validate_sql("SELECT * FROM customers", sec_bundle, default_limit=0)
-        assert "LIMIT" not in res.sql.upper()
-
-    def test_subquery_table_validated(self, sec_bundle) -> None:
-        with pytest.raises(SQLSecurityError, match="unknown table"):
-            compile_and_validate_sql(
-                "SELECT * FROM customers WHERE id IN (SELECT ghost_id FROM ghost_table)", sec_bundle
-            )

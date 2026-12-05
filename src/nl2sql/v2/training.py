@@ -8,6 +8,7 @@ import json
 import math
 import shutil
 import tempfile
+import hashlib
 from pathlib import Path
 import torch
 from torch import nn
@@ -16,8 +17,8 @@ import sqlglot
 from sqlglot import exp
 from transformers import AutoTokenizer
 from nl2sql.artifacts.store import atomic_json,fingerprint,inventory,code_versions,dependency_versions
-from nl2sql.models.schema_linker import _load_backbone,ModernBertSchemaLinker
-from nl2sql.training.trainer import NL2SQLTrainer
+from nl2sql.models.encoder import load_backbone,load_legacy_encoder
+from nl2sql.training.loop import TrainingLoop
 from nl2sql.v2.model import NeuralParser
 from nl2sql.v2.data import prepare_targets
 from nl2sql.v2.ir import QueryIR
@@ -31,7 +32,7 @@ from nl2sql.utils.repro import set_seed
 logger=get_logger(__name__)
 
 
-def _first(batch): return batch[0]
+def _batch(batch): return batch
 
 
 def candidate_mutations(sql,bundle):
@@ -86,22 +87,36 @@ class V2Trainer:
         self.key=None
 
     def initialize(self):
+        if not self.cfg.training.resume_from and (self.root/'model/v2.json').exists():
+            raise ValueError('Resume is disabled but this run contains V2 weights; choose a new run name to preserve them')
         if self.model is None:
             set_seed(self.cfg.seed)
             if (self.root/'model/v2.json').exists():
-                self.model=NeuralParser.from_pretrained(self.root/'model')
+                self.model=NeuralParser.from_pretrained(self.root/'model',allow_grammar_migration=True)
+                self.loaded_existing_model=True
                 self.tokenizer=AutoTokenizer.from_pretrained(self.root/'model/tokenizer')
             else:
                 v1_linker=Path(self.cfg.training.output_dir).parent/'artifacts/linker'
                 if (v1_linker/'linker_weights.pt').exists():
-                    linker=ModernBertSchemaLinker.from_pretrained_dir(v1_linker)
-                    self.model=NeuralParser(linker.encoder)
-                    self.tokenizer=linker.tokenizer
-                    atomic_json(self.root/'encoder-transfer.json',{'source':'compatible_v1_linker','parameters':sum(p.numel() for p in linker.encoder.parameters()),'optimizer_transferred':False})
+                    encoder,tokenizer=load_legacy_encoder(v1_linker)
+                    self.model=NeuralParser(encoder,hidden=self.cfg.models.hidden_size,heads=self.cfg.models.attention_heads,dropout=self.cfg.models.dropout,attention_chunk_size=self.cfg.models.attention_chunk_size)
+                    self.tokenizer=tokenizer
+                    atomic_json(self.root/'encoder-transfer.json',{'source':'compatible_v1_linker','parameters':sum(p.numel() for p in encoder.parameters()),'optimizer_transferred':False})
                 else:
-                    source=self.cfg.models.linker_model_id
-                    self.model=NeuralParser(_load_backbone(source))
+                    source=self.cfg.models.encoder_model_id
+                    self.model=NeuralParser(load_backbone(source),hidden=self.cfg.models.hidden_size,heads=self.cfg.models.attention_heads,dropout=self.cfg.models.dropout,attention_chunk_size=self.cfg.models.attention_chunk_size)
                     self.tokenizer=AutoTokenizer.from_pretrained(source,use_fast=True)
+        origin=self.root/'encoder-origin.json'
+        if origin.exists():
+            self.encoder_origin=json.loads(origin.read_text())
+        else:
+            checksum=hashlib.sha256()
+            for name,tensor in self.model.encoder.state_dict().items():
+                checksum.update(name.encode());checksum.update(str((tensor.dtype,tuple(tensor.shape))).encode())
+                checksum.update(tensor.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes())
+            self.encoder_origin={'sha256':checksum.hexdigest(),
+                'source':'existing V2 weights' if getattr(self,'loaded_existing_model',False) else 'verified loaded encoder tensors'}
+            atomic_json(origin,self.encoder_origin)
         if not self.tokenizer.is_fast:
             raise ValueError('V2 value-span alignment requires a fast tokenizer')
         device=self.cfg.training.device or ('cuda' if torch.cuda.is_available() else 'cpu')
@@ -114,7 +129,7 @@ class V2Trainer:
         return report
 
     def _memory(self,sample):
-        return self.model.encode(sample['question'],sample['bundle'],sample['candidates'],sample['graph'],self.tokenizer)
+        return self.model.encode(sample['question'],sample['bundle'],sample['candidates'],sample['graph'],self.tokenizer,max_nodes=self.cfg.models.max_schema_nodes,max_candidates=self.cfg.models.max_candidates,max_question_tokens=self.cfg.models.max_question_tokens)
 
     def _compatibility(self,train_records,val_records):
         encoder_config=self.model.encoder.config.to_dict()
@@ -124,13 +139,26 @@ class V2Trainer:
             'keep_last_k_checkpoints','save_every_steps','device'})
         key=fingerprint([r.model_dump(mode='json',exclude={'db_path'}) for r in train_records+val_records],
                         {db:b.model_dump(mode='json') for db,(b,_) in self.caches.items()},
-                        encoder_config,self.model.hidden,self.model.heads,self.model.dropout,training,self.cfg.seed,
+                        encoder_config,self.encoder_origin,self.model.hidden,self.model.heads,self.model.dropout,training,self.cfg.seed,
                         self.tokenizer.backend_tokenizer.to_str(),
-                        code_versions('v2/model.py','v2/grammar.py','v2/ir.py','v2/graph.py'),
-                        {'optimizer_format':1,'parser_objective':1},dependency_versions())
+                        code_versions('v2/model.py','v2/grammar.py','v2/ir.py','v2/graph.py','v2/attention.py'),
+                        {'optimizer_format':2,'parser_objective':1},dependency_versions())
         identity=self.root/'compatibility.json'
         if identity.exists() and json.loads(identity.read_text())['key']!=key:
-            raise ValueError('Incompatible V2 run; choose a new V2 run directory. Existing checkpoints are preserved.')
+            if not getattr(self.model,'migration_info',None):
+                if not getattr(self,'loaded_existing_model',False):
+                    raise ValueError('Incompatible V2 run; choose a new run name. Existing checkpoints are preserved.')
+                self.model.migration_info={'reason':'compatible V2 weights with changed training/data/component fingerprint',
+                    'weights_copied':'all validated tensors','optimizer_compatible':False}
+                self.model.verifier_updates.zero_();self.model.calibrated.fill_(False);self.model.threshold.fill_(1.)
+            old=json.loads(identity.read_text())['key']
+            archive=self.root/'superseded'/f'grammar-{old}'
+            archive.mkdir(parents=True,exist_ok=False)
+            shutil.copytree(self.root/'model',archive/'model')
+            for path in list(self.root.glob('completed-*.json'))+[identity,self.root/'checkpoints',self.root/'calibration.json']:
+                if path.exists():shutil.move(str(path),str(archive/path.name))
+            atomic_json(self.root/'migration.json',{**self.model.migration_info,'previous_key':old,'new_key':key,'archive':archive.name})
+            logger.info('Transferred compatible V2 weights; old optimizer states archived for grammar migration')
         atomic_json(identity,{'key':key,'v1_optimizer_compatible':False})
         self.key=key
         return key
@@ -169,13 +197,19 @@ class V2Trainer:
     def train(self,train_records,val_records,stage='parser'):
         if set(r.db_id for r in train_records)&set(r.db_id for r in val_records):
             raise ValueError('V2 train and validation databases overlap')
+        if stage=='prepare':
+            train,train_report=prepare_targets(train_records,self.caches,self.cache,max_actions=self.cfg.models.max_actions,max_candidates=self.cfg.models.max_candidates,max_schema_nodes=self.cfg.models.max_schema_nodes)
+            val,val_report=prepare_targets(val_records,self.caches,self.cache,max_actions=self.cfg.models.max_actions,max_candidates=self.cfg.models.max_candidates,max_schema_nodes=self.cfg.models.max_schema_nodes)
+            atomic_json(self.root/'coverage.json',{'train':train_report,'val':val_report})
+            if self.cache:self.cache.flush()
+            return {'coverage':{'train':train_report,'val':val_report}}
         self.initialize();self._compatibility(train_records,val_records);self.restore()
-        train,train_report=prepare_targets(train_records,self.caches,self.cache)
-        val,val_report=prepare_targets(val_records,self.caches,self.cache)
+        train,train_report=prepare_targets(train_records,self.caches,self.cache,max_actions=self.cfg.models.max_actions,max_candidates=self.cfg.models.max_candidates,max_schema_nodes=self.cfg.models.max_schema_nodes)
+        val,val_report=prepare_targets(val_records,self.caches,self.cache,max_actions=self.cfg.models.max_actions,max_candidates=self.cfg.models.max_candidates,max_schema_nodes=self.cfg.models.max_schema_nodes)
         atomic_json(self.root/'coverage.json',{'train':train_report,'val':val_report})
         if self.cache:self.cache.flush()
         if stage=='prepare':self.sync();return {'coverage':{'train':train_report,'val':val_report}}
-        trainer=NL2SQLTrainer(self.cfg)
+        trainer=TrainingLoop(self.cfg)
         trainer.ckpt_mgr.on_save=lambda stage,path:self.sync()
         stages=['parser','verifier','calibration'] if stage=='all' else [stage]
         result={}
@@ -193,17 +227,20 @@ class V2Trainer:
                 # decay pretending they were trained by structural supervision.
                 for module in (self.model.verifier,self.model.confidence):
                     for p in module.parameters():p.requires_grad_(False)
-                def forward(model,sample,device):
-                    out=model.teacher(self._memory(sample),sample['actions'],sample['pointers'],sample['candidates'],sample['link_labels'])
-                    self.last_losses={k:float(v.detach()) for k,v in out['losses'].items()}
-                    logger.info('V2 losses id=%s %s action_accuracy=%.4f',sample['record'].id,self.last_losses,out['action_accuracy'])
-                    # The counter records supervised training passes, never validation.
-                    if model.training:model.trained_updates.add_(1)
-                    return out['loss']
+                def forward(model,batch,device):
+                    samples=batch if isinstance(batch,list) else [batch]
+                    losses=[]
+                    for sample in samples:
+                        out=model.teacher(self._memory(sample),sample['actions'],sample['pointers'],sample['candidates'],sample['link_labels'])
+                        self.last_losses={k:float(v.detach()) for k,v in out['losses'].items()}
+                        logger.info('V2 losses id=%s %s action_accuracy=%.4f',sample['record'].id,self.last_losses,out['action_accuracy'])
+                        losses.append(out['loss'])
+                    if model.training:model.trained_updates.add_(len(samples))
+                    return torch.stack(losses).mean()
                 generator=torch.Generator().manual_seed(self.cfg.seed)
                 result['parser']=trainer._run_generic_loop('v2_parser',self.model,
-                    DataLoader(train,batch_size=1,shuffle=True,generator=generator,collate_fn=_first),
-                    DataLoader(val,batch_size=1,collate_fn=_first) if val else None,
+                    DataLoader(train,batch_size=self.cfg.training.batch_size,shuffle=True,generator=generator,collate_fn=_batch),
+                    DataLoader(val,batch_size=self.cfg.training.batch_size,collate_fn=_batch) if val else None,
                     forward,lambda m,p:m.save_pretrained(p,self.tokenizer))
                 self.model.verifier_updates.zero_();self.model.calibrated.fill_(False)
                 (self.root/'completed-verifier.json').unlink(missing_ok=True)
@@ -225,19 +262,21 @@ class V2Trainer:
                 for p in self.model.parameters():p.requires_grad_(False)
                 for module in (self.model.verifier,self.model.confidence):
                     for p in module.parameters():p.requires_grad_(True)
-                def forward(model,item,device):
-                    # Frozen contextual representations, trainable semantic ranker.
-                    model.eval()
-                    with torch.no_grad():
-                        memory=self._memory(item['sample'])
-                        out=model.teacher(memory,item['actions'],item['pointers'],item['sample']['candidates'])
-                    logit,confidence=model.verification_logit(memory,out['state'],item['evidence'],item['parser_score'])
-                    label=logit.new_tensor(item['label'])
-                    if torch.is_grad_enabled(): model.verifier_updates.add_(1)
-                    return nn.functional.binary_cross_entropy_with_logits(logit,label)+nn.functional.binary_cross_entropy_with_logits(confidence,label)
+                def forward(model,batch,device):
+                    items=batch if isinstance(batch,list) else [batch]
+                    losses=[];model.eval()
+                    for item in items:
+                        with torch.no_grad():
+                            memory=self._memory(item['sample'])
+                            out=model.teacher(memory,item['actions'],item['pointers'],item['sample']['candidates'])
+                        logit,confidence=model.verification_logit(memory,out['state'],item['evidence'],item['parser_score'])
+                        label=logit.new_tensor(item['label'])
+                        losses.append(nn.functional.binary_cross_entropy_with_logits(logit,label)+nn.functional.binary_cross_entropy_with_logits(confidence,label))
+                    if torch.is_grad_enabled():model.verifier_updates.add_(len(items))
+                    return torch.stack(losses).mean()
                 result['verifier']=trainer._run_generic_loop('v2_verifier',self.model,
-                    DataLoader(samples,batch_size=1,shuffle=True,generator=torch.Generator().manual_seed(self.cfg.seed),collate_fn=_first),
-                    DataLoader(validation,batch_size=1,collate_fn=_first) if validation else None,
+                    DataLoader(samples,batch_size=self.cfg.training.batch_size,shuffle=True,generator=torch.Generator().manual_seed(self.cfg.seed),collate_fn=_batch),
+                    DataLoader(validation,batch_size=self.cfg.training.batch_size,collate_fn=_batch) if validation else None,
                     forward,lambda m,p:m.save_pretrained(p,self.tokenizer))
             elif component=='calibration':
                 samples=self.verifier_samples(val)
@@ -249,7 +288,7 @@ class V2Trainer:
                         out=self.model.teacher(memory,item['actions'],item['pointers'],item['sample']['candidates'])
                         _,confidence=self.model.verification_logit(memory,out['state'],item['evidence'],item['parser_score'])
                         logits.append(float(confidence));labels.append(item['label'])
-                result['calibration']=calibrate(self.model,logits,labels)
+                result['calibration']=calibrate(self.model,logits,labels,target_accuracy=self.cfg.models.calibration_target_accuracy,min_answers=self.cfg.models.calibration_min_answers)
                 atomic_json(self.root/'calibration.json',result['calibration'])
             else:raise ValueError('Unknown V2 component')
             self.model.save_pretrained(self.root/'model',self.tokenizer)
@@ -268,11 +307,11 @@ class V2Trainer:
                 memory=self._memory(sample)
                 # Train against the decoder's actual executable mistakes as well as
                 # controlled semantic mutations. Never use execution success as label.
-                generated=self.model.decode(memory,sample['candidates'],bundle,beam_size=2,max_actions=256,timeout_sec=2.) if self.model.trained_updates.item() else []
+                generated=self.model.decode(memory,sample['candidates'],bundle,beam_size=2,max_actions=min(self.cfg.models.max_actions,2*len(sample["actions"])+32),timeout_sec=2.) if self.model.trained_updates.item() else []
             candidates=[record.sql]+[c['sql'] for c in generated]+list(candidate_mutations(record.sql,bundle))
             for sql in dict.fromkeys(candidates):
                 try:
-                    ir=QueryIR.from_sql(sql,bundle);actions,pointers=targets(ir,sample['candidates'])
+                    ir=QueryIR.from_sql(sql,bundle);actions,pointers=targets(ir,sample['candidates'],bundle)
                     ok,rows,_,reason=bounded_execute(record.db_path,sql)
                     label=float(ok and results_equivalent(record.sql,gold,rows))
                     if not ok:continue
